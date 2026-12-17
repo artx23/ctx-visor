@@ -1,0 +1,15 @@
+@import "tailwindcss";
+
+@theme {
+  --color-visor-bg: #07090e;
+  --color-visor-surface: #0e121b;
+  --color-visor-elevated: #151b28;
+  --color-visor-border: #1f293d;
+  --color-visor-fg: #e6edf7;
+  --color-visor-muted: #8b9bb4;
+  --color-visor-accent: #22d3ee;
+  --color-visor-ok: #10b981;
+  --color-visor-warn: #f59e0b;
+  --color-visor-danger: #f43f5e;
+  --font-mono: "JetBrains Mono", "SF Mono", "Fira Code", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+}

@@ -1,0 +1,20 @@
+{
+  "name": "ctx-visor-workspace",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.5.0"
+  },
+  "scripts": {
+    "build": "pnpm --filter @ctx-visor/ui build && pnpm --filter ctx-visor build",
+    "typecheck": "pnpm -r typecheck",
+    "test": "pnpm build && pnpm --filter ctx-visor test",
+    "test:unit": "pnpm --filter ctx-visor test",
+    "clean": "pnpm -r clean"
+  },
+  "devDependencies": {
+    "@types/node": "^22.15.0",
+    "typescript": "^5.8.3",
+    "vitest": "^3.2.4"
+  }
+}

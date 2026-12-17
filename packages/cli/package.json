@@ -1,0 +1,47 @@
+{
+  "name": "ctx-visor",
+  "version": "0.1.0",
+  "description": "Local Context Firewall, Secret Shield & Token X-Ray for MCP Agents (OpenAI Codex, Claude Code, Cursor)",
+  "license": "MIT",
+  "author": "hex-wave-ai",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/hex-wave-ai/ctx-visor.git"
+  },
+  "keywords": [
+    "mcp",
+    "model-context-protocol",
+    "openai-codex",
+    "claude-code",
+    "cursor",
+    "context-firewall",
+    "secret-redaction",
+    "token-profiler"
+  ],
+  "type": "module",
+  "bin": {
+    "ctx-visor": "./dist/bin.js"
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=22.5.0"
+  },
+  "scripts": {
+    "build": "tsup && node ./scripts/copy-ui.mjs",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "clean": "node -e \"import('node:fs').then(f=>f.rmSync('dist',{recursive:true,force:true}))\"",
+    "prepack": "node ./scripts/prepack.mjs",
+    "postpack": "node ./scripts/postpack.mjs"
+  },
+  "devDependencies": {
+    "@types/node": "^22.15.0",
+    "tsup": "^8.5.0",
+    "typescript": "^5.8.3",
+    "vitest": "^3.2.4"
+  }
+}

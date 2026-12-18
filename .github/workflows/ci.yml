@@ -6,6 +6,9 @@ on:
   pull_request:
     branches: [main]
 
+permissions:
+  contents: read
+
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
@@ -53,5 +56,45 @@ jobs:
       - name: Build workspace (UI + CLI bundle)
         run: pnpm build
 
-      - name: Run tests
-        run: pnpm test
+      - name: Run unit and integration tests
+        run: pnpm test:unit
+
+      - name: Verify publishable npm tarball
+        working-directory: packages/cli
+        shell: bash
+        run: |
+          node -e '
+            import("node:child_process").then(async ({ execFileSync }) => {
+              const { rmSync } = await import("node:fs");
+              const raw = execFileSync(
+                "npm",
+                ["--cache", "../../.npm-pack-cache", "--loglevel=error", "pack", "--json"],
+                {
+                  encoding: "utf8",
+                  shell: process.platform === "win32",
+                },
+              );
+              const jsonStart = raw.indexOf("[");
+              const [pack] = JSON.parse(jsonStart >= 0 ? raw.slice(jsonStart) : raw);
+              try {
+                const files = new Set(pack.files.map((f) => f.path));
+                for (const required of ["dist/bin.js", "dist/wrap-entry.js", "dist/ui/index.html", "README.md", "LICENSE"]) {
+                  if (!files.has(required)) {
+                    throw new Error(`Missing required file in tarball: ${required}`);
+                  }
+                }
+                for (const entry of files) {
+                  if (entry.startsWith("test/") || entry.includes("mock-mcp-server")) {
+                    throw new Error(`Unexpected test artifact in tarball: ${entry}`);
+                  }
+                }
+              } finally {
+                if (pack?.filename) {
+                  rmSync(pack.filename, { force: true });
+                }
+              }
+            }).catch((err) => {
+              console.error(err);
+              process.exit(1);
+            });
+          '

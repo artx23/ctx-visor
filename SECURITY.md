@@ -1,32 +1,40 @@
 # Security Policy
 
-`ctx-visor` sits on the local trust boundary between AI coding agents and Model Context Protocol (MCP) servers. Security, local isolation, and secret hygiene are core design requirements.
+`ctx-visor` enforces a local boundary between AI coding agents (cloud LLM context and automated MCP tool calls) and upstream Model Context Protocol (`stdio`) servers.
 
 ## Supported Versions
 
-| Version | Supported          |
-| ------- | ------------------ |
-| `0.1.x` | :white_check_mark: |
+| Version | Supported |
+| ------- | --------- |
+| `0.1.x` | Yes       |
 
-## Local Security Architecture
+## Threat Model & Local Trust Boundary
 
-1. **Loopback-Only Binding (`127.0.0.1`):**
-   - The local daemon binds strictly to `127.0.0.1` (default port `4820`) and never exposes network listeners on `0.0.0.0` or LAN interfaces.
-   - No telemetry, prompts, schemas, or tool payloads ever leave your machine through `ctx-visor`.
+- **In Scope:** Preventing credential leakage from MCP tool outputs/errors into cloud LLM context or `ctx-visor` telemetry storage; intercepting destructive or out-of-workspace MCP `tools/call` and `resources/read` requests; preventing browser-based cross-origin or DNS-rebinding attacks against the local telemetry daemon.
+- **Out of Scope:** Unproxied processes running under the same OS user account (`UID`). Any local binary executing outside an MCP `ctx-visor wrap` session retains normal OS user permissions. `ctx-visor` is a context firewall and human-in-the-loop safety layer for MCP agents, not a kernel or OS sandbox.
 
-2. **DNS Rebinding & CSRF Protection:**
-   - All HTTP and WebSocket requests to the local daemon validate the `Host` header (`127.0.0.1:<port>` or `localhost:<port>`).
-   - Mutating REST endpoints and WebSocket upgrade handshakes validate `Origin` headers and require a cryptographically random per-session token stored in `~/.ctx-visor/daemon.json` with restrictive file permissions (`0600` on POSIX).
+## Security Controls
 
-3. **Zero Plaintext Secret Persistence:**
-   - `Secret Shield` masks API keys, bearer tokens, JWTs, database connection URIs, private keys, and `.env` secrets in stream *before* payloads reach the AI agent **and** *before* events are recorded in `~/.ctx-visor/state.db`.
-   - `redaction_hits` stores only rule identifiers and masked summaries—never raw credentials.
+### Active in `ctx-visor wrap`
 
-4. **Atomic Configuration Backups:**
-   - Before modifying any agent configuration (`~/.codex/config.toml`, Claude Code, Cursor, Claude Desktop), `ctx-visor init` writes full copies and SHA-256 digests to `~/.ctx-visor/backups/<timestamp>/` and performs atomic temporary-file renames.
+1. **In-Stream Secret Redaction (`Secret Shield`):**
+   - Masks API tokens, bearer headers, cookies, JWTs, PEM private keys, database connection URIs, and `.env` / YAML credentials in `stdio` responses and stderr diagnostics before forwarding bytes to the agent.
+2. **Fail-Closed Policy Evaluation (`Policy Gate`):**
+   - Blocks disabled tools, explicit `deny` rules, and `.ctx-visor` state/policy file tampering (`tools/call` and `resources/read`), returning structured MCP `isError: true` results on tool calls without dropping the JSON-RPC transport.
+   - If `policies.json` becomes corrupted or unreadable, `wrap` preserves prior `deny` and disabled-tool constraints while escalating unknown mutations to human approval (`ask`).
+
+### Planned `v0.1.0` Daemon & CLI Controls
+
+3. **Loopback-Only Binding & Local Auth (`127.0.0.1:4820`):**
+   - The local daemon binds strictly to `127.0.0.1` and validates `Host` headers against DNS rebinding.
+   - Mutating REST endpoints and WebSocket handshakes validate `Origin` headers and require a per-session random token stored in `~/.ctx-visor/daemon.json` (`0600` on POSIX).
+4. **Zero Plaintext Secret Persistence:**
+   - Events sent to `~/.ctx-visor/state.db` are redacted prior to IPC transmission and storage; redaction telemetry records only rule identifiers and counts.
+5. **Atomic Configuration Backups:**
+   - Before modifying agent config files (`~/.codex/config.toml`, Claude Code, Cursor, Claude Desktop), `ctx-visor init` writes full backups and SHA-256 digests under `~/.ctx-visor/backups/<timestamp>/` and updates targets via atomic rename.
 
 ## Reporting a Vulnerability
 
-Please **do not** open a public GitHub issue for security vulnerabilities (such as secret-redaction bypasses, DNS-rebinding vectors, or local privilege escalation).
+Do **not** open a public GitHub issue for security vulnerabilities (such as redaction bypasses, policy-gate escapes, or daemon CSRF/DNS-rebinding vectors).
 
-Instead, please report vulnerabilities privately via **GitHub Private Vulnerability Reporting** on the `hex-wave-ai/ctx-visor` repository (`Security` tab -> `Report a vulnerability`). We aim to acknowledge reports within 48 hours and ship fixes promptly.
+Report vulnerabilities privately through **GitHub Private Vulnerability Reporting** on `hex-wave-ai/ctx-visor` (`Security` -> `Report a vulnerability`). We aim to acknowledge reports within 48 hours.

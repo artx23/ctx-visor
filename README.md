@@ -1,20 +1,23 @@
 # `ctx-visor`
 
-**Local Context Firewall, Secret Shield & Token X-Ray for MCP Agents.**
+**Local context firewall, secret redactor, and token profiler for MCP servers.**
 
-`ctx-visor` is a zero-cloud local proxy and visual telemetry studio ("Wireshark + Little Snitch for MCP") with first-class support for **OpenAI Codex**, **Claude Code**, **Cursor**, and any `stdio` Model Context Protocol server.
+> [!NOTE]
+> **Status (`v0.1.0-dev`):** The `stdio` JSON-RPC firewall proxy (`ctx-visor wrap`), `Secret Shield`, `Policy Gate`, and `Zombie Reaper` are implemented. The local `node:sqlite` telemetry daemon, Web Studio UI, and automated agent config patchers are in progress.
 
-## Key Capabilities
+`ctx-visor` sits transparently between AI coding agents (**OpenAI Codex**, **Claude Code**, **Cursor**) and upstream Model Context Protocol `stdio` servers without sending telemetry off your machine.
 
-- **Token X-Ray (`o200k_base`):** See exactly how many thousands of tokens each MCP server and tool burns on JSON schemas (`tools/list`) and tool responses (`tools/call`).
-- **Live Tool Toggler:** Toggle noisy MCP tools on or off in one click inside Web Studio—`ctx-visor` pushes `notifications/tools/list_changed` directly into active agent sessions without restarting your CLI or IDE.
-- **Secret Shield:** Redact leaked OpenAI, Anthropic, AWS, GitHub, JWT, PEM, `.env`, and database URI credentials locally *before* they enter cloud LLM context or touch local disk logs.
-- **Human-in-the-Loop Approval Gate & Zombie Reaper:** Require visual confirmation for destructive calls (`DROP`, `DELETE`, `rm -rf`, workspace escapes) and clean up orphaned MCP child processes automatically.
-- **Unified Agent Config Patcher:** Safely wrap and restore **OpenAI Codex** (`~/.codex/config.toml`), **Claude Code**, **Cursor**, and **Claude Desktop** configs with atomic SHA-256 backups.
+## Capabilities
+
+- **Secret Shield:** Redacts leaked OpenAI, Anthropic, AWS, GitHub, JWT, PEM, `.env`, YAML, and database URI credentials in stream before they enter LLM context or touch local disk logs.
+- **Fail-Closed Policy Gate & Approval Flow:** Evaluates `tools/call` and `resources/read` requests against local `allow | ask | deny` policies, catching destructive SQL, shell mutations, and workspace path escapes.
+- **Process Tree Reaper:** Supervises wrapped MCP server process groups across POSIX and Windows so orphaned child processes do not accumulate after agent disconnects.
+- **Token X-Ray (`o200k_base`) *(in progress)*:** Profiles per-server and per-tool token footprint across `tools/list` schemas and `tools/call` payloads, with live tool toggling via `notifications/tools/list_changed`.
+- **Safe Agent Config Patching *(in progress)*:** Wraps and restores `~/.codex/config.toml`, Claude Code, Cursor, and Claude Desktop MCP entries backed by SHA-256 snapshots.
 
 ## Requirements
 
-- **Node.js `>= 22.5.0`** (developed and tested on **Node.js 26 LTS**; uses built-in `node:sqlite` with zero native C++ / `node-gyp` dependencies).
+- **Node.js `>= 22.5.0`** (developed on **Node.js 26 LTS**; relies on built-in `node:sqlite` with zero native C++ addons).
 
 ## Development
 
@@ -25,7 +28,7 @@ pnpm typecheck
 pnpm test
 ```
 
-See [SPEC.md](./SPEC.md) for the full architecture specification and [AGENTS.md](./AGENTS.md) for contributor & AI agent guidelines.
+See [SPEC.md](./SPEC.md) for the architecture specification and [AGENTS.md](./AGENTS.md) for contributor guidelines.
 
 ## License
 

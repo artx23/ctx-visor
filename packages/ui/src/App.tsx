@@ -10,7 +10,7 @@ export function App() {
               ctx-visor
             </span>
             <Badge tone="accent">127.0.0.1:4820</Badge>
-            <Badge tone="ok">Secret Shield Active</Badge>
+            <Badge tone="neutral">Studio Shell (v0.1-dev)</Badge>
           </div>
           <span className="font-mono text-xs text-visor-muted">hex-wave-ai studio</span>
         </div>

@@ -1,3 +1,8 @@
+import { constants as osConstants } from 'node:os';
+import { SecretRedactor } from './engines/secret-redactor.js';
+import { StdioProxySession } from './proxy/stdio-proxy.js';
+import { formatErrorMessage } from './shared/errors.js';
+
 export interface ParsedWrapArgs {
   serverName: string;
   command: string;
@@ -49,14 +54,52 @@ export function parseWrapArgs(argv: string[]): ParsedWrapArgs {
   };
 }
 
-export async function runWrapCommand(argv: string[]): Promise<number> {
-  try {
-    parseWrapArgs(argv);
-    process.stderr.write('[ctx-visor] wrap proxy runtime will be connected in Story 1.3.\n');
+function signalExitCode(signal: NodeJS.Signals | null): number {
+  if (!signal) {
     return 0;
+  }
+  const sigNum = osConstants.signals[signal];
+  return typeof sigNum === 'number' ? 128 + sigNum : 1;
+}
+
+function writeSanitizedStderr(message: string): void {
+  const safe = new SecretRedactor().redactString(message).value;
+  process.stderr.write(`${safe}\n`);
+}
+
+export async function runWrapCommand(argv: string[]): Promise<number> {
+  if (argv.indexOf('--') < 0 && (argv.includes('--help') || argv.includes('-h'))) {
+    process.stderr.write(`${WRAP_USAGE}\n`);
+    return 0;
+  }
+
+  let parsed: ParsedWrapArgs;
+  try {
+    parsed = parseWrapArgs(argv);
   } catch (error: unknown) {
-    const message = error instanceof Error ? error.message : String(error);
-    process.stderr.write(`[ctx-visor] ${message}\n`);
+    writeSanitizedStderr(`[ctx-visor] ${formatErrorMessage(error)}`);
     return 2;
+  }
+
+  try {
+    const session = StdioProxySession.start({
+      serverName: parsed.serverName,
+      command: parsed.command,
+      commandArgs: parsed.commandArgs,
+      cwd: process.cwd(),
+      workspaceRoot: process.cwd(),
+      env: process.env,
+    });
+
+    const exitInfo = await session.done;
+    if (exitInfo.code !== null) {
+      return exitInfo.code;
+    }
+    return signalExitCode(exitInfo.signal);
+  } catch (error: unknown) {
+    writeSanitizedStderr(
+      `[ctx-visor:${parsed.serverName}] Failed to launch MCP server: ${formatErrorMessage(error)}`,
+    );
+    return 1;
   }
 }

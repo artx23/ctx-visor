@@ -20,7 +20,7 @@ Options:
   -v, --version       Print version
 `;
 
-const KNOWN_COMMANDS = new Set(['init', 'restore', 'ui', 'status', 'doctor']);
+const PLANNED_COMMANDS = new Set(['init', 'restore', 'ui', 'status', 'doctor']);
 
 export async function runCli(
   argv: string[],
@@ -52,14 +52,14 @@ export async function runCli(
     return 0;
   }
 
-  if (!KNOWN_COMMANDS.has(command)) {
+  if (!PLANNED_COMMANDS.has(command)) {
     io.stderr.write(`[ctx-visor] Unknown command "${command}". Run "ctx-visor --help" for usage.\n`);
     return 1;
   }
 
   const paths = getVisorPaths(resolveVisorHome(env));
-  io.stdout.write(
-    `[ctx-visor] Command "${command}" initialized (state dir: ${paths.homeDir}).\n`,
+  io.stderr.write(
+    `[ctx-visor] Command "${command}" is not available yet (state dir: ${paths.homeDir}).\n`,
   );
-  return 0;
+  return 1;
 }

@@ -10,6 +10,7 @@ export default defineConfig({
   target: 'node22',
   platform: 'node',
   splitting: true,
+  removeNodeProtocol: false,
   sourcemap: false,
   clean: true,
   dts: false,

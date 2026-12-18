@@ -1,10 +1,11 @@
 import { execFileSync, spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 import { runCli } from '../src/cli.js';
+import { resolveSpawnTarget } from '../src/proxy/win32-command.js';
 import { getVisorPaths, resolveVisorHome } from '../src/shared/paths.js';
 import { CTX_VISOR_VERSION } from '../src/shared/version.js';
 import { parseWrapArgs } from '../src/wrap-entry.js';
@@ -24,10 +25,6 @@ function createIsolatedHome(): string {
   return dir;
 }
 
-/**
- * Recursively collects source code of an ESM bundle entrypoint and all static relative chunks
- * (`./chunk-*.js`) reachable on the `wrap` fast path. Excludes dynamic `import('./cli.js')`.
- */
 function collectReachableStaticBundleSources(entryFiles: string[]): Map<string, string> {
   const visited = new Map<string, string>();
   const queue = [...entryFiles];
@@ -64,7 +61,7 @@ afterEach(() => {
   }
 });
 
-describe('Story 1.1: Monorepo Foundation & Architectural Guards', () => {
+describe('CLI packaging & fast-path bundle invariants', () => {
   it('isolates state paths via CTX_VISOR_HOME across POSIX and Windows', () => {
     const tempHome = createIsolatedHome();
     const resolved = resolveVisorHome({ CTX_VISOR_HOME: tempHome }, '/unused/home');
@@ -79,7 +76,31 @@ describe('Story 1.1: Monorepo Foundation & Architectural Guards', () => {
     expect(winPaths.shimExecutable).toBe(join(resolved, 'bin', 'ctx-visor.cmd'));
   });
 
-  it('injects isolated env into runCli without touching global process.env', async () => {
+  it('unwraps Windows npm .cmd shims directly to node script execution', () => {
+    const binDir = createIsolatedHome();
+    const cliScriptDir = join(binDir, 'node_modules', 'npm', 'bin');
+    mkdirSync(cliScriptDir, { recursive: true });
+    const npxJs = join(cliScriptDir, 'npx-cli.js');
+    writeFileSync(npxJs, '// mock npx cli\n', 'utf8');
+    writeFileSync(
+      join(binDir, 'npx.cmd'),
+      '@ECHO off\r\n"%_PROG%" "%~dp0\\node_modules\\npm\\bin\\npx-cli.js" %*\r\n',
+      'utf8',
+    );
+
+    const resolved = resolveSpawnTarget('npx', ['-y', '@modelcontextprotocol/server-memory'], {
+      cwd: binDir,
+      env: { PATH: binDir, PATHEXT: '.COM;.EXE;.BAT;.CMD' },
+      platform: 'win32',
+    });
+
+    expect(resolved.command).toBe(process.execPath);
+    expect(resolved.args[0]).toContain('npx-cli.js');
+    expect(resolved.args.slice(1)).toEqual(['-y', '@modelcontextprotocol/server-memory']);
+    expect(resolved.shell).toBe(false);
+  });
+
+  it('returns non-zero for not-yet-implemented top-level commands using isolated env', async () => {
     const tempHome = createIsolatedHome();
     let stdout = '';
     let stderr = '';
@@ -103,9 +124,9 @@ describe('Story 1.1: Monorepo Foundation & Architectural Guards', () => {
       { CTX_VISOR_HOME: tempHome },
     );
 
-    expect(exitCode).toBe(0);
-    expect(stderr).toBe('');
-    expect(stdout).toContain(resolve(tempHome));
+    expect(exitCode).toBe(1);
+    expect(stdout).toBe('');
+    expect(stderr).toContain(resolve(tempHome));
   });
 
   it('parses wrap arguments strictly and rejects malformed options', () => {
@@ -117,43 +138,32 @@ describe('Story 1.1: Monorepo Foundation & Architectural Guards', () => {
     });
 
     expect(parseWrapArgs(['--server=postgres', '--', 'npx', 'pg-mcp']).serverName).toBe('postgres');
-
     expect(() => parseWrapArgs(['--server', 'github'])).toThrow(/Usage: ctx-visor wrap/);
-    expect(() => parseWrapArgs(['--server', '--', 'node', 'server.js'])).toThrow(
-      /Invalid --server name/,
-    );
-    expect(() => parseWrapArgs(['--server', '-x', '--', 'node', 'server.js'])).toThrow(
-      /Invalid --server name/,
-    );
-    expect(() => parseWrapArgs(['--server=   ', '--', 'node', 'server.js'])).toThrow(
-      /Invalid --server name/,
-    );
-    expect(() => parseWrapArgs(['--unknown', '--', 'node', 'server.js'])).toThrow(
-      /Unknown wrap option/,
-    );
+    expect(() => parseWrapArgs(['--server', '--', 'node', 'server.js'])).toThrow(/Invalid --server name/);
+    expect(() => parseWrapArgs(['--server', '-x', '--', 'node', 'server.js'])).toThrow(/Invalid --server name/);
+    expect(() => parseWrapArgs(['--server=   ', '--', 'node', 'server.js'])).toThrow(/Invalid --server name/);
+    expect(() => parseWrapArgs(['--unknown', '--', 'node', 'server.js'])).toThrow(/Unknown wrap option/);
   });
 
-  it('bundles Web Studio static assets into packages/cli/dist/ui', () => {
+  it('bundles Web Studio static assets and preserves node: protocol imports without sqlite or console.log', () => {
     expect(existsSync(distUiIndex)).toBe(true);
-    const html = readFileSync(distUiIndex, 'utf8');
-    expect(html).toContain('ctx-visor Studio');
-  });
+    expect(readFileSync(distUiIndex, 'utf8')).toContain('ctx-visor Studio');
 
-  it('keeps wrap fast-path bundle and all shared chunks free of heavy daemon imports and console.log', () => {
     expect(existsSync(distBin)).toBe(true);
     expect(existsSync(distWrapEntry)).toBe(true);
 
     const reachable = collectReachableStaticBundleSources([distBin, distWrapEntry]);
-    expect(reachable.size).toBeGreaterThanOrEqual(2);
+    const combinedSource = Array.from(reachable.values()).join('\n');
+    expect(combinedSource).toContain('node:fs');
 
     for (const [filePath, source] of reachable.entries()) {
-      expect(source, `Forbidden node:sqlite in ${filePath}`).not.toContain('node:sqlite');
+      expect(source, `Forbidden sqlite import in ${filePath}`).not.toMatch(/['"](?:node:)?sqlite['"]/);
       expect(source, `Forbidden gpt-tokenizer in ${filePath}`).not.toContain('gpt-tokenizer');
       expect(source, `Forbidden console.log in ${filePath}`).not.toContain('console.log(');
     }
   });
 
-  it('executes built CLI binary cleanly with strict stdout purity in wrap mode', () => {
+  it('executes built CLI binary with strict stdout purity and fast wrap module load', () => {
     const tempHome = createIsolatedHome();
     const versionOut = execFileSync(process.execPath, [distBin, '--version'], {
       env: { ...process.env, CTX_VISOR_HOME: tempHome },
@@ -161,23 +171,41 @@ describe('Story 1.1: Monorepo Foundation & Architectural Guards', () => {
     });
     expect(versionOut.trim()).toBe(CTX_VISOR_VERSION);
 
-    const okRun = spawnSync(
+    const helpRun = spawnSync(process.execPath, [distBin, 'wrap', '--help'], {
+      env: { ...process.env, CTX_VISOR_HOME: tempHome },
+      encoding: 'utf8',
+    });
+    expect(helpRun.status).toBe(0);
+    expect(helpRun.stdout).toBe('');
+    expect(helpRun.stderr).toContain('Usage: ctx-visor wrap');
+
+    const noopChildRun = spawnSync(
       process.execPath,
-      [distBin, 'wrap', '--server', 'github', '--', 'node', 'server.js'],
+      [distBin, 'wrap', '--server', 'github', '--', process.execPath, '-e', 'process.exit(0)'],
       {
         env: { ...process.env, CTX_VISOR_HOME: tempHome },
         encoding: 'utf8',
       },
     );
-    expect(okRun.status).toBe(0);
-    expect(okRun.stdout).toBe('');
+    expect(noopChildRun.status).toBe(0);
+    expect(noopChildRun.stdout).toBe('');
 
-    const badRun = spawnSync(process.execPath, [distBin, 'wrap'], {
-      env: { ...process.env, CTX_VISOR_HOME: tempHome },
-      encoding: 'utf8',
-    });
-    expect(badRun.status).toBe(2);
-    expect(badRun.stdout).toBe('');
-    expect(badRun.stderr).toContain('Usage: ctx-visor wrap');
+    const wrapFileUrl = pathToFileURL(distWrapEntry).href;
+    const benchOut = execFileSync(
+      process.execPath,
+      [
+        '--input-type=module',
+        '-e',
+        `const t0 = performance.now();
+         const mod = await import(${JSON.stringify(wrapFileUrl)});
+         mod.parseWrapArgs(['--server', 'codex', '--', 'node', 'srv.js']);
+         process.stdout.write(String(performance.now() - t0));`,
+      ],
+      {
+        env: { ...process.env, CTX_VISOR_HOME: tempHome },
+        encoding: 'utf8',
+      },
+    );
+    expect(Number(benchOut.trim())).toBeLessThan(150);
   });
 });

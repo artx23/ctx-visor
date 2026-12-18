@@ -59,6 +59,28 @@ export interface RedactionHit {
   count: number;
 }
 
+export type PolicyDecisionSource =
+  | 'disabled_tool'
+  | 'user_rule'
+  | 'builtin_self_protection'
+  | 'builtin_heuristic'
+  | 'default_allow';
+
+export interface PolicyDecision {
+  action: PolicyAction;
+  source: PolicyDecisionSource;
+  ruleId?: string;
+  reason: string;
+}
+
+export interface McpToolCallResult {
+  content: Array<{
+    type: 'text';
+    text: string;
+  }>;
+  isError?: boolean;
+}
+
 export interface DaemonMeta {
   pid: number;
   host: '127.0.0.1';

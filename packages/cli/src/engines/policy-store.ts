@@ -20,6 +20,8 @@ import type {
   PolicyRule,
 } from '../shared/protocol.js';
 import { DEFAULT_APPROVAL_TIMEOUT_MS } from '../shared/version.js';
+import { isProcessAlive } from '../shared/process-utils.js';
+import { compileSafeUserRegex, DEFAULT_MAX_REGEX_LENGTH } from './regex-safety.js';
 import { defineOwnPropertySafe } from './secret-redactor.js';
 
 export const MIN_APPROVAL_TIMEOUT_MS = 1_000;
@@ -58,18 +60,6 @@ const sharedSleepBuffer = new Int32Array(new SharedArrayBuffer(4));
 function sleepSync(ms: number): void {
   if (ms > 0) {
     Atomics.wait(sharedSleepBuffer, 0, 0, ms);
-  }
-}
-
-function isProcessAlive(pid: number): boolean {
-  if (!Number.isInteger(pid) || pid <= 0) {
-    return false;
-  }
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (error: unknown) {
-    return getErrnoCode(error) === 'EPERM';
   }
 }
 
@@ -248,6 +238,15 @@ export function normalizePolicyConfig(
         typeof candidate.id === 'string' && candidate.id.trim()
           ? candidate.id.trim()
           : `custom-${index + 1}`;
+      const compiledPattern = compileSafeUserRegex(candidate.pattern, 'g', {
+        maxLength: DEFAULT_MAX_REGEX_LENGTH,
+        rejectEmptyMatch: true,
+      });
+      if (!compiledPattern.regex) {
+        return failClosed(
+          `Invalid customRedactionPattern "${id}" at index ${index}: ${compiledPattern.error ?? 'compilation failed'}`,
+        );
+      }
       const label =
         typeof candidate.label === 'string' && candidate.label.trim()
           ? candidate.label.trim()
@@ -282,6 +281,23 @@ export function normalizePolicyConfig(
     },
     corrupted: false,
     warnings,
+  };
+}
+
+export function validatePolicyConfigInput(
+  raw: unknown,
+): { ok: true; config: PolicyConfig; warnings: string[] } | { ok: false; error: string } {
+  const normalized = normalizePolicyConfig(raw);
+  if (normalized.corrupted) {
+    return {
+      ok: false,
+      error: normalized.warnings[0] ?? 'Invalid policy configuration.',
+    };
+  }
+  return {
+    ok: true,
+    config: normalized.config,
+    warnings: normalized.warnings,
   };
 }
 

@@ -123,6 +123,13 @@ describe('SecretRedactor', () => {
         password: '12345678',
         numericPinPassword: 987654,
         port: 4820,
+        prompt_tokens: 512,
+        completion_tokens: 128,
+        max_tokens: 4096,
+        estimatedTokens: 64,
+        active_token: 'opaque_live_active_credential_99',
+        outputToken: 'opaque_output_credential_88',
+        access_tokens: ['opaque_plural_cred_77'],
         dbPassword: 'CamelCasePassword!',
         clientSecret: ['array_secret_val'],
         headers: {
@@ -147,6 +154,13 @@ describe('SecretRedactor', () => {
     expect(res.value.password).toBe('[REDACTED:ENV_SECRET]');
     expect(res.value.numericPinPassword).toBe('[REDACTED:ENV_SECRET]');
     expect(res.value.port).toBe(4820);
+    expect(res.value.prompt_tokens).toBe(512);
+    expect(res.value.completion_tokens).toBe(128);
+    expect(res.value.max_tokens).toBe(4096);
+    expect(res.value.estimatedTokens).toBe(64);
+    expect(res.value.active_token).toBe('[REDACTED:ENV_SECRET]');
+    expect(res.value.outputToken).toBe('[REDACTED:ENV_SECRET]');
+    expect(res.value.access_tokens).toEqual(['[REDACTED:ENV_SECRET]']);
     expect(res.value.dbPassword).toBe('[REDACTED:ENV_SECRET]');
     expect(res.value.clientSecret).toEqual(['[REDACTED:ENV_SECRET]']);
     expect((res.value.headers as Record<string, string>).Authorization).toBe(
@@ -235,5 +249,47 @@ describe('SecretRedactor', () => {
     ]) {
       expect(compileSafeUserRegex(unsafe, 'g').regex).toBeUndefined();
     }
+  });
+
+  it('redacts split and inline CLI credential arguments while preserving benign flags', () => {
+    const sanitized = redactor.redactCommandArgs([
+      'server.js',
+      '--password',
+      'PlainCliPasswordValue99',
+      '--api-key=PlainInlineToken88',
+      '-e',
+      'DB_PASS=ContainerSecret77',
+      '-p',
+      '5432',
+      '--host',
+      '127.0.0.1',
+    ]);
+
+    expect(sanitized).toEqual([
+      'server.js',
+      '--password',
+      '[REDACTED:ENV_SECRET]',
+      '--api-key=[REDACTED:ENV_SECRET]',
+      '-e',
+      'DB_PASS=[REDACTED:ENV_SECRET]',
+      '-p',
+      '5432',
+      '--host',
+      '127.0.0.1',
+    ]);
+  });
+
+  it('processes pathological whitespace, repeated PEM headers, and repeated Cookie strings in linear time', () => {
+    const t0 = performance.now();
+    const wsOut = redactor.redactString(`ab=x${' '.repeat(200_000)}y\nDB_PASSWORD=secretVal${' '.repeat(80_000)}# tail`);
+    const pemOut = redactor.redactString('-----BEGIN PRIVATE KEY-----\n'.repeat(40_000));
+    const cookieOut = redactor.redactString('Cookie: '.repeat(120_000));
+    const elapsedMs = performance.now() - t0;
+
+    expect(wsOut.value).toContain('DB_PASSWORD=[REDACTED:ENV_SECRET]');
+    expect(wsOut.value).not.toContain('secretVal');
+    expect(pemOut.totalRedactions).toBe(0);
+    expect(cookieOut.totalRedactions).toBe(0);
+    expect(elapsedMs).toBeLessThan(250);
   });
 });

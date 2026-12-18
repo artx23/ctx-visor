@@ -1,5 +1,6 @@
 import { constants as osConstants } from 'node:os';
 import { SecretRedactor } from './engines/secret-redactor.js';
+import { DaemonIpcClient } from './proxy/daemon-ipc-client.js';
 import { StdioProxySession } from './proxy/stdio-proxy.js';
 import { formatErrorMessage } from './shared/errors.js';
 
@@ -81,22 +82,65 @@ export async function runWrapCommand(argv: string[]): Promise<number> {
     return 2;
   }
 
+  const env = process.env;
+  const cwd = process.cwd();
+  const daemonDisabled = env.CTX_VISOR_DISABLE_DAEMON === '1';
+  const autoStartDaemon = env.CTX_VISOR_AUTOSTART_DAEMON !== '0';
+
+  let sessionRef: StdioProxySession | undefined;
+  const ipcClient = daemonDisabled
+    ? undefined
+    : new DaemonIpcClient({
+        serverName: parsed.serverName,
+        command: parsed.command,
+        commandArgs: parsed.commandArgs,
+        cwd,
+        env,
+        autoStartDaemon,
+        getChildPid: () => sessionRef?.childPid,
+        // Reload authoritatively from disk so daemon broadcasts never undo fail-closed state.
+        onPolicyUpdated: () => {
+          sessionRef?.reloadPoliciesFromDisk();
+        },
+        onKillRequested: () => {
+          void sessionRef?.shutdown();
+        },
+      });
+
   try {
     const session = StdioProxySession.start({
       serverName: parsed.serverName,
       command: parsed.command,
       commandArgs: parsed.commandArgs,
-      cwd: process.cwd(),
-      workspaceRoot: process.cwd(),
-      env: process.env,
+      cwd,
+      workspaceRoot: cwd,
+      env,
+      approvalGate: ipcClient
+        ? (request, signal) => ipcClient.requestApproval(request, signal)
+        : undefined,
+      onTelemetry: ipcClient
+        ? (event) => {
+            ipcClient.sendTelemetry(event);
+          }
+        : undefined,
     });
+    sessionRef = session;
+    ipcClient?.start();
 
     const exitInfo = await session.done;
-    if (exitInfo.code !== null) {
-      return exitInfo.code;
+    const exitCode =
+      exitInfo.code !== null ? exitInfo.code : signalExitCode(exitInfo.signal);
+    process.exitCode = exitCode;
+
+    if (ipcClient) {
+      await ipcClient.close(exitInfo);
     }
-    return signalExitCode(exitInfo.signal);
+
+    return exitCode;
   } catch (error: unknown) {
+    if (ipcClient) {
+      await ipcClient.close();
+    }
     writeSanitizedStderr(
       `[ctx-visor:${parsed.serverName}] Failed to launch MCP server: ${formatErrorMessage(error)}`,
     );

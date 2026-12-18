@@ -78,7 +78,14 @@ jobs:
               const [pack] = JSON.parse(jsonStart >= 0 ? raw.slice(jsonStart) : raw);
               try {
                 const files = new Set(pack.files.map((f) => f.path));
-                for (const required of ["dist/bin.js", "dist/wrap-entry.js", "dist/ui/index.html", "README.md", "LICENSE"]) {
+                for (const required of [
+                  "dist/bin.js",
+                  "dist/wrap-entry.js",
+                  "dist/daemon-entry.js",
+                  "dist/ui/index.html",
+                  "README.md",
+                  "LICENSE",
+                ]) {
                   if (!files.has(required)) {
                     throw new Error(`Missing required file in tarball: ${required}`);
                   }

@@ -21,14 +21,13 @@ export interface SecretRedactorOptions {
 const MAX_OBJECT_DEPTH = 128;
 const MAX_JSON_STRING_UNWRAP_DEPTH = 4;
 
+const PEM_BEGIN_MARKER = '-----BEGIN ';
+const PEM_HEADER_REGEX = /^-----BEGIN (PGP PRIVATE KEY BLOCK|(?:[A-Z0-9]+ )*PRIVATE KEY)-----/;
+const PEM_CONTINUATION_LINE_REGEX =
+  /^(?:[A-Za-z0-9+/=]{16,128}|[A-Za-z0-9-]+:[ \t][^\r\n]+)$/;
+
 // Match tokens at start of string, after non-identifier delimiters, or after literal \n/\r/\t escapes.
 const BUILTIN_DIRECT_RULES: readonly PatternRule[] = [
-  {
-    ruleId: 'private_key',
-    placeholder: '[REDACTED:PRIVATE_KEY]',
-    regex:
-      /-----BEGIN (?:PGP PRIVATE KEY BLOCK|(?:[A-Z0-9]+ )*PRIVATE KEY)-----(?:[\s\S]{1,131072}?-----END (?:PGP PRIVATE KEY BLOCK|(?:[A-Z0-9]+ )*PRIVATE KEY)-----|(?:[ \t]*\r?\n(?:[A-Za-z0-9+/=]{16,128}|[A-Za-z-]+:[ \t][^\r\n]+))+)/g,
-  },
   {
     ruleId: 'db_uri',
     placeholder: '[REDACTED:DB_URI]',
@@ -44,62 +43,62 @@ const BUILTIN_DIRECT_RULES: readonly PatternRule[] = [
   {
     ruleId: 'anthropic_key',
     placeholder: '[REDACTED:ANTHROPIC_KEY]',
-    regex: /(?:^|(?<=\\[nrt])|(?<=[^A-Za-z0-9_-]))sk-ant-[A-Za-z0-9_-]{20,256}\b/g,
+    regex: /(?:^|(?<=\\[nrt])|(?<=[^A-Za-z0-9_]))sk-ant-[A-Za-z0-9_-]{20,256}\b/g,
   },
   {
     ruleId: 'stripe_key',
     placeholder: '[REDACTED:STRIPE_KEY]',
     regex:
-      /(?:^|(?<=\\[nrt])|(?<=[^A-Za-z0-9_-]))(?:(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{16,256}|whsec_[A-Za-z0-9]{24,256})\b/g,
+      /(?:^|(?<=\\[nrt])|(?<=[^A-Za-z0-9_]))(?:(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{16,256}|whsec_[A-Za-z0-9]{24,256})\b/g,
   },
   {
     ruleId: 'openai_key',
     placeholder: '[REDACTED:OPENAI_KEY]',
     regex:
-      /(?:^|(?<=\\[nrt])|(?<=[^A-Za-z0-9_-]))(?:sk-(?:proj|svcacct|admin)-[A-Za-z0-9_-]{20,256}|sk-[A-Za-z0-9]{12,64}T3BlbkFJ[A-Za-z0-9]{12,64}|sk-(?!ant-)[A-Za-z0-9]{32,256})\b/g,
+      /(?:^|(?<=\\[nrt])|(?<=[^A-Za-z0-9_]))(?:sk-(?:proj|svcacct|admin)-[A-Za-z0-9_-]{20,256}|sk-[A-Za-z0-9]{12,64}T3BlbkFJ[A-Za-z0-9]{12,64}|(?<!sk-ant-)sk-(?!ant-)[A-Za-z0-9]{32,256})\b/g,
   },
   {
     ruleId: 'github_token',
     placeholder: '[REDACTED:GITHUB_TOKEN]',
     regex:
-      /(?:^|(?<=\\[nrt])|(?<=[^A-Za-z0-9_-]))(?:(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{30,255}|github_pat_[A-Za-z0-9]{16,64}_[A-Za-z0-9]{30,255})\b/g,
+      /(?:^|(?<=\\[nrt])|(?<=[^A-Za-z0-9_]))(?:(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{30,255}|github_pat_[A-Za-z0-9]{16,64}_[A-Za-z0-9]{30,255})\b/g,
   },
   {
     ruleId: 'gitlab_token',
     placeholder: '[REDACTED:GITLAB_TOKEN]',
-    regex: /(?:^|(?<=\\[nrt])|(?<=[^A-Za-z0-9_-]))glpat-[A-Za-z0-9_-]{20,128}\b/g,
+    regex: /(?:^|(?<=\\[nrt])|(?<=[^A-Za-z0-9_]))glpat-[A-Za-z0-9_-]{20,128}\b/g,
   },
   {
     ruleId: 'npm_token',
     placeholder: '[REDACTED:NPM_TOKEN]',
-    regex: /(?:^|(?<=\\[nrt])|(?<=[^A-Za-z0-9_-]))npm_[A-Za-z0-9]{36}\b/g,
+    regex: /(?:^|(?<=\\[nrt])|(?<=[^A-Za-z0-9_]))npm_[A-Za-z0-9]{36}\b/g,
   },
   {
     ruleId: 'hf_token',
     placeholder: '[REDACTED:HF_TOKEN]',
-    regex: /(?:^|(?<=\\[nrt])|(?<=[^A-Za-z0-9_-]))hf_[A-Za-z0-9]{30,128}\b/g,
+    regex: /(?:^|(?<=\\[nrt])|(?<=[^A-Za-z0-9_]))hf_[A-Za-z0-9]{30,128}\b/g,
   },
   {
     ruleId: 'aws_key',
     placeholder: '[REDACTED:AWS_KEY]',
-    regex: /(?:^|(?<=\\[nrt])|(?<=[^A-Za-z0-9_-]))(?:AKIA|ASIA|ABIA|ACCA)[0-9A-Z]{16}\b/g,
+    regex: /(?:^|(?<=\\[nrt])|(?<=[^A-Za-z0-9_]))(?:AKIA|ASIA|ABIA|ACCA)[0-9A-Z]{16}\b/g,
   },
   {
     ruleId: 'google_api_key',
     placeholder: '[REDACTED:GOOGLE_API_KEY]',
-    regex: /(?:^|(?<=\\[nrt])|(?<=[^A-Za-z0-9_-]))AIza[0-9A-Za-z_-]{35}\b/g,
+    regex: /(?:^|(?<=\\[nrt])|(?<=[^A-Za-z0-9_]))AIza[0-9A-Za-z_-]{35}\b/g,
   },
   {
     ruleId: 'slack_token',
     placeholder: '[REDACTED:SLACK_TOKEN]',
     regex:
-      /(?:(?:^|(?<=\\[nrt])|(?<=[^A-Za-z0-9_-]))xox(?:b|p|a|r|s|e)-(?:[0-9]+-)+[0-9A-Za-z-]{16,256}\b|https:\/\/hooks\.slack\.com\/services\/T[A-Z0-9]{6,}\/B[A-Z0-9]{6,}\/[A-Za-z0-9]{16,})/g,
+      /(?:(?:^|(?<=\\[nrt])|(?<=[^A-Za-z0-9_]))xox(?:b|p|a|r|s|e)-(?:[0-9]+-)+[0-9A-Za-z-]{16,256}\b|https:\/\/hooks\.slack\.com\/services\/T[A-Z0-9]{6,}\/B[A-Z0-9]{6,}\/[A-Za-z0-9]{16,})/g,
   },
   {
     ruleId: 'jwt',
     placeholder: '[REDACTED:JWT]',
     regex:
-      /(?:^|(?<=\\[nrt])|(?<=[^A-Za-z0-9_-]))eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g,
+      /(?:^|(?<=\\[nrt])|(?<=[^A-Za-z0-9_]))eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g,
   },
 ];
 
@@ -108,14 +107,23 @@ const AUTH_SCHEME_HEADER_REGEX =
 
 const AUTH_VALUE_ONLY_REGEX = /^((?:Bearer|Basic|Token|ApiKey)\s+)([A-Za-z0-9._~+/=-]{8,})$/i;
 
-const COOKIE_SECRET_REGEX =
-  /(\b(?:Set-Cookie|Cookie)\s*:\s*[^\r\n]*?\b(?:session|session_id|sessionid|sid|jwt|auth_token|access_token|refresh_token|csrf_token)=)([^;\s"',\\]+)/gi;
+const COOKIE_HEADER_LINE_REGEX = /\b((?:Set-Cookie|Cookie)[ \t]*:[ \t]*)([^\r\n\\]+)/gi;
+const COOKIE_PAIR_REGEX =
+  /\b((?:session|session_id|sessionid|sid|jwt|auth_token|access_token|refresh_token|csrf_token)=)([^;\s"',\\]+)/gi;
 
 const URL_QUERY_SECRET_REGEX =
   /([?&](?:api_key|apikey|access_token|auth_token|client_secret|password|passwd|pwd|secret|token|private_key)=)([^\s"'`<>&#\\]+)/gi;
 
 const CLI_ENV_FLAG_REGEX =
   /((?:^|[\s])(?:-e|--env)[ \t]+([A-Za-z_][A-Za-z0-9_]{1,127})=)(?:"([^"\r\n]*)"|'([^'\r\n]*)'|([^\s"'\r\n]+))/g;
+
+const CLI_INLINE_OPT_REGEX = /^(-{1,2}([A-Za-z][A-Za-z0-9_-]{1,127}))=(.*)$/s;
+const CLI_SPLIT_OPT_REGEX = /^--([A-Za-z][A-Za-z0-9_-]{2,127})$/;
+const ENV_KV_ARG_REGEX = /^([A-Za-z_][A-Za-z0-9_]{1,127})=(.*)$/s;
+
+const LINE_DELIMITER_SPLIT_REGEX = /(\r?\n|\\r\\n|\\n)/;
+const ENV_PREFIX_REGEX = /^([ \t]*(?:export[ \t]+)?([A-Za-z_][A-Za-z0-9_]{1,127})[ \t]*=[ \t]*)/;
+const YAML_PREFIX_REGEX = /^([ \t]*(?:-[ \t]+)?([A-Za-z_][A-Za-z0-9_-]{1,127})[ \t]*:[ \t]+)/;
 
 const AUTH_HEADER_FIELD_NAMES = new Set([
   'authorization',
@@ -154,13 +162,12 @@ const SENSITIVE_KEY_CORE_REGEX =
 const NON_SECRET_KEY_SUFFIX_REGEX =
   /(?:_|^)(?:file|path|dir|directory|name|header|env|enabled|disabled|timeout|ttl|length|min|max|count|url|uri|host|port|user|username|type|mode|format|algorithm|alg)$/i;
 
-const NON_SECRET_ID_KEY_REGEX = /(?:^|_)(?:user|account|org|project|session|request|trace|span|client|key|token)_id$/i;
+const NON_SECRET_ID_KEY_REGEX =
+  /(?:^|_)(?:user|account|org|project|session|request|trace|span|client|key|token)_id$/i;
 
-const ENV_LINE_REGEX =
-  /(^|\r?\n|\\r\\n|\\n)([ \t]*(?:export[ \t]+)?([A-Za-z_][A-Za-z0-9_]{1,127})[ \t]*=[ \t]*)(?:"((?:(?!\\r\\n|\\n)[^"\\\r\n]|\\[^rn])*)"|'((?:(?!\\r\\n|\\n)[^'\r\n])*)'|((?:(?!\\r\\n|\\n|[ \t]+#)[^\r\n"'])+))/g;
-
-const YAML_LINE_REGEX =
-  /(^|\r?\n|\\r\\n|\\n)([ \t]*(?:-[ \t]+)?([A-Za-z_][A-Za-z0-9_-]{1,127})[ \t]*:[ \t]+)(?:"((?:(?!\\r\\n|\\n)[^"\\\r\n]|\\[^rn])*)"|'((?:(?!\\r\\n|\\n)[^'\r\n])*)'|((?:(?!\\r\\n|\\n|[ \t]+#)[^\r\n"'{\[\s])(?:(?!\\r\\n|\\n|[ \t]+#)[^\r\n"'])*))/g;
+// Strictly anchored plural LLM token-count metrics only; singular `*_token` fields remain sensitive.
+const NON_SECRET_PLURAL_TOKEN_METRIC_REGEX =
+  /^(?:max|min|num|total|count|input|output|prompt|completion|cached|reasoning|estimated|exact|schema|payload|call|context|budget|saved|active_schema|saved_schema|total_call|payload_tokens)_tokens$/i;
 
 const JSON_UNESCAPED_KV_REGEX =
   /("([A-Za-z_][A-Za-z0-9_-]{1,127})"\s*:\s*")([^"\\\r\n]*(?:\\[^"\r\n][^"\\\r\n]*)*)(")/g;
@@ -219,7 +226,11 @@ export function isSensitiveFieldName(key: string): boolean {
   if (AUTH_HEADER_FIELD_NAMES.has(snake) || GLUED_SENSITIVE_NAMES.has(compact)) {
     return true;
   }
-  if (NON_SECRET_KEY_SUFFIX_REGEX.test(snake) || NON_SECRET_ID_KEY_REGEX.test(snake)) {
+  if (
+    NON_SECRET_KEY_SUFFIX_REGEX.test(snake) ||
+    NON_SECRET_ID_KEY_REGEX.test(snake) ||
+    NON_SECRET_PLURAL_TOKEN_METRIC_REGEX.test(snake)
+  ) {
     return false;
   }
   if (snake === 'id') {
@@ -251,28 +262,30 @@ function isLikelyNonSecretValue(
   if (!options.explicitSensitiveField && /^\d+$/.test(trimmed)) {
     return true;
   }
-  if (/^\$(?:\{[A-Za-z_][A-Za-z0-9_]*\}|[A-Za-z_][A-Za-z0-9_]*)$/.test(trimmed)) {
-    return true;
-  }
-  if (/^<[^<>]+>$/.test(trimmed) || /^your[_-].*[_-]here$/i.test(trimmed)) {
+  if (
+    trimmed.startsWith('${') ||
+    trimmed.startsWith('$(') ||
+    (trimmed.startsWith('<') && trimmed.endsWith('>'))
+  ) {
     return true;
   }
   return false;
 }
 
 function sanitizeCustomLabel(label: string, fallbackId: string): string {
-  const raw = (label.trim() || fallbackId.trim() || 'CUSTOM')
+  const source = label.trim() || fallbackId.trim() || 'CUSTOM';
+  const normalized = source
     .toUpperCase()
     .replace(/[^A-Z0-9_]+/g, '_')
     .replace(/^_+|_+$/g, '');
-  return raw || 'CUSTOM';
+  return normalized || 'CUSTOM';
 }
 
 export function compileCustomRedactionPatterns(
-  patterns: readonly CustomRedactionPattern[] | undefined,
+  patterns: CustomRedactionPattern[] | undefined,
   onWarning?: (warning: string) => void,
 ): PatternRule[] {
-  if (!patterns || patterns.length === 0) {
+  if (!Array.isArray(patterns) || patterns.length === 0) {
     return [];
   }
 
@@ -349,6 +362,273 @@ function classifyAuthScheme(prefix: string): { ruleId: string; placeholder: stri
   return { ruleId: 'bearer_token', placeholder: '[REDACTED:BEARER_TOKEN]' };
 }
 
+function redactPemBlocksLinear(input: string, acc: HitAccumulator): string {
+  let firstIdx = input.indexOf(PEM_BEGIN_MARKER);
+  if (firstIdx < 0) {
+    return input;
+  }
+
+  const missingEndLabels = new Set<string>();
+  const pieces: string[] = [];
+  let cursor = 0;
+  let searchFrom = firstIdx;
+
+  while (searchFrom >= 0 && searchFrom < input.length) {
+    const headerSlice = input.slice(searchFrom, searchFrom + 96);
+    const headerMatch = PEM_HEADER_REGEX.exec(headerSlice);
+    if (!headerMatch?.[1]) {
+      searchFrom = input.indexOf(PEM_BEGIN_MARKER, searchFrom + PEM_BEGIN_MARKER.length);
+      continue;
+    }
+
+    const headerFull = headerMatch[0];
+    const label = headerMatch[1];
+    const afterHeader = searchFrom + headerFull.length;
+    const endMarker = `-----END ${label}-----`;
+    const endIdx = missingEndLabels.has(label) ? -1 : input.indexOf(endMarker, afterHeader);
+
+    if (endIdx >= 0) {
+      pieces.push(input.slice(cursor, searchFrom));
+      pieces.push('[REDACTED:PRIVATE_KEY]');
+      acc.record('private_key', '[REDACTED:PRIVATE_KEY]', 1);
+      cursor = endIdx + endMarker.length;
+      searchFrom = input.indexOf(PEM_BEGIN_MARKER, cursor);
+      continue;
+    }
+
+    missingEndLabels.add(label);
+
+    // Check for unclosed multi-line PEM armor continuation lines immediately following the header.
+    let lineCursor = afterHeader;
+    while (lineCursor < input.length && (input[lineCursor] === ' ' || input[lineCursor] === '\t')) {
+      lineCursor += 1;
+    }
+    if (input[lineCursor] === '\r') {
+      lineCursor += 1;
+    }
+    if (input[lineCursor] === '\n') {
+      lineCursor += 1;
+      let matchedContinuationEnd = -1;
+      while (lineCursor < input.length) {
+        const nextNl = input.indexOf('\n', lineCursor);
+        const lineEnd = nextNl >= 0 ? nextNl : input.length;
+        const rawLine =
+          lineEnd > lineCursor && input[lineEnd - 1] === '\r'
+            ? input.slice(lineCursor, lineEnd - 1)
+            : input.slice(lineCursor, lineEnd);
+
+        if (!PEM_CONTINUATION_LINE_REGEX.test(rawLine)) {
+          break;
+        }
+        matchedContinuationEnd = lineEnd;
+        if (nextNl < 0) {
+          break;
+        }
+        lineCursor = nextNl + 1;
+      }
+
+      if (matchedContinuationEnd > afterHeader) {
+        pieces.push(input.slice(cursor, searchFrom));
+        pieces.push('[REDACTED:PRIVATE_KEY]');
+        acc.record('private_key', '[REDACTED:PRIVATE_KEY]', 1);
+        cursor = matchedContinuationEnd;
+        searchFrom = input.indexOf(PEM_BEGIN_MARKER, cursor);
+        continue;
+      }
+    }
+
+    searchFrom = input.indexOf(PEM_BEGIN_MARKER, afterHeader);
+  }
+
+  if (cursor === 0) {
+    return input;
+  }
+  pieces.push(input.slice(cursor));
+  return pieces.join('');
+}
+
+function redactCookieHeadersLinear(input: string, acc: HitAccumulator): string {
+  if (!/cookie/i.test(input)) {
+    return input;
+  }
+  COOKIE_HEADER_LINE_REGEX.lastIndex = 0;
+  return input.replace(COOKIE_HEADER_LINE_REGEX, (fullLine, headerPrefix: string, cookieBody: string) => {
+    let changed = false;
+    COOKIE_PAIR_REGEX.lastIndex = 0;
+    const nextBody = cookieBody.replace(COOKIE_PAIR_REGEX, (pairFull, keyEq: string, val: string) => {
+      if (isFullyRedactedPlaceholder(val)) {
+        return pairFull;
+      }
+      changed = true;
+      acc.record('cookie_secret', '[REDACTED:COOKIE_SECRET]', 1);
+      return `${keyEq}[REDACTED:COOKIE_SECRET]`;
+    });
+    return changed ? `${headerPrefix}${nextBody}` : fullLine;
+  });
+}
+
+function parseQuotedSegment(
+  rhs: string,
+  quoteChar: '"' | "'",
+): { innerValue: string; suffixAfterQuote: string } | undefined {
+  let i = 1;
+  while (i < rhs.length) {
+    const ch = rhs[i]!;
+    if (quoteChar === '"' && ch === '\\') {
+      i += 2;
+      continue;
+    }
+    if (ch === quoteChar) {
+      return {
+        innerValue: rhs.slice(1, i),
+        suffixAfterQuote: rhs.slice(i + 1),
+      };
+    }
+    i += 1;
+  }
+  return undefined;
+}
+
+function splitUnquotedValueAndComment(rhs: string): { value: string; trailing: string } {
+  let commentStart = -1;
+  for (let i = 1; i < rhs.length; i += 1) {
+    if (rhs[i] === '#' && (rhs[i - 1] === ' ' || rhs[i - 1] === '\t')) {
+      let wsStart = i - 1;
+      while (wsStart > 0 && (rhs[wsStart - 1] === ' ' || rhs[wsStart - 1] === '\t')) {
+        wsStart -= 1;
+      }
+      commentStart = wsStart;
+      break;
+    }
+  }
+
+  const rawHead = commentStart >= 0 ? rhs.slice(0, commentStart) : rhs;
+  const commentPart = commentStart >= 0 ? rhs.slice(commentStart) : '';
+  const trimmedVal = rawHead.trimEnd();
+  const extraWs = rawHead.slice(trimmedVal.length);
+  return {
+    value: trimmedVal,
+    trailing: `${extraWs}${commentPart}`,
+  };
+}
+
+function redactSingleEnvOrYamlLine(line: string, acc: HitAccumulator): string {
+  if (line.length < 4) {
+    return line;
+  }
+
+  const envMatch = ENV_PREFIX_REGEX.exec(line);
+  if (envMatch?.[1] && envMatch[2]) {
+    const assignPrefix = envMatch[1];
+    const keyName = envMatch[2];
+    if (!isSensitiveFieldName(keyName)) {
+      return line;
+    }
+
+    const rhs = line.slice(assignPrefix.length);
+    if (!rhs) {
+      return line;
+    }
+
+    const firstChar = rhs[0];
+    if (firstChar === '"' || firstChar === "'") {
+      const parsedQuote = parseQuotedSegment(rhs, firstChar);
+      if (!parsedQuote) {
+        return line;
+      }
+      if (isLikelyNonSecretValue(parsedQuote.innerValue, { explicitSensitiveField: true })) {
+        return line;
+      }
+      acc.record('env_secret', '[REDACTED:ENV_SECRET]', 1);
+      return `${assignPrefix}${firstChar}[REDACTED:ENV_SECRET]${firstChar}${parsedQuote.suffixAfterQuote}`;
+    }
+
+    const { value: rawUnquoted, trailing } = splitUnquotedValueAndComment(rhs);
+    if (rawUnquoted.includes('"') || rawUnquoted.includes("'")) {
+      return line;
+    }
+    const isEnvStyleUpperKey = /^[A-Z][A-Z0-9_]+$/.test(keyName);
+    const hasLeadingIndentWithoutExport =
+      /^[ \t]+/.test(assignPrefix) && !/^[ \t]*export[ \t]+/.test(assignPrefix);
+
+    if (
+      !isEnvStyleUpperKey &&
+      (hasLeadingIndentWithoutExport || CODE_EXPRESSION_RHS_REGEX.test(rawUnquoted))
+    ) {
+      return line;
+    }
+    if (isLikelyNonSecretValue(rawUnquoted, { explicitSensitiveField: isEnvStyleUpperKey })) {
+      return line;
+    }
+
+    acc.record('env_secret', '[REDACTED:ENV_SECRET]', 1);
+    return `${assignPrefix}[REDACTED:ENV_SECRET]${trailing}`;
+  }
+
+  const yamlMatch = YAML_PREFIX_REGEX.exec(line);
+  if (yamlMatch?.[1] && yamlMatch[2]) {
+    const keyPrefix = yamlMatch[1];
+    const keyName = yamlMatch[2];
+    if (!isSensitiveFieldName(keyName)) {
+      return line;
+    }
+
+    const rhs = line.slice(keyPrefix.length);
+    if (!rhs) {
+      return line;
+    }
+
+    const firstChar = rhs[0];
+    if (firstChar === '"' || firstChar === "'") {
+      const parsedQuote = parseQuotedSegment(rhs, firstChar);
+      if (!parsedQuote) {
+        return line;
+      }
+      if (isLikelyNonSecretValue(parsedQuote.innerValue, { explicitSensitiveField: true })) {
+        return line;
+      }
+      acc.record('env_secret', '[REDACTED:ENV_SECRET]', 1);
+      return `${keyPrefix}${firstChar}[REDACTED:ENV_SECRET]${firstChar}${parsedQuote.suffixAfterQuote}`;
+    }
+
+    if (firstChar === '{' || firstChar === '[') {
+      return line;
+    }
+
+    const { value: rawUnquoted, trailing } = splitUnquotedValueAndComment(rhs);
+    if (
+      rawUnquoted.includes('"') ||
+      rawUnquoted.includes("'") ||
+      CODE_EXPRESSION_RHS_REGEX.test(rawUnquoted) ||
+      isLikelyNonSecretValue(rawUnquoted, { explicitSensitiveField: true })
+    ) {
+      return line;
+    }
+
+    acc.record('env_secret', '[REDACTED:ENV_SECRET]', 1);
+    return `${keyPrefix}[REDACTED:ENV_SECRET]${trailing}`;
+  }
+
+  return line;
+}
+
+function redactEnvAndYamlLinesLinear(input: string, acc: HitAccumulator): string {
+  if (!input.includes('=') && !input.includes(':')) {
+    return input;
+  }
+  const parts = input.split(LINE_DELIMITER_SPLIT_REGEX);
+  let changed = false;
+  for (let i = 0; i < parts.length; i += 2) {
+    const original = parts[i]!;
+    const redacted = redactSingleEnvOrYamlLine(original, acc);
+    if (redacted !== original) {
+      parts[i] = redacted;
+      changed = true;
+    }
+  }
+  return changed ? parts.join('') : input;
+}
+
 export class SecretRedactor {
   private readonly customRules: readonly PatternRule[];
 
@@ -360,6 +640,9 @@ export class SecretRedactor {
   }
 
   public redactString(input: string): RedactionResult<string> {
+    if (typeof input !== 'string') {
+      return { value: '', hits: [], totalRedactions: 0 };
+    }
     const acc = new HitAccumulator();
     const value = this.redactStringWithJsonUnwrap(input, acc, 0);
     return {
@@ -367,6 +650,81 @@ export class SecretRedactor {
       hits: acc.toArray(),
       totalRedactions: acc.total,
     };
+  }
+
+  public redactCommandArgs(args: readonly string[]): string[] {
+    if (!Array.isArray(args) || args.length === 0) {
+      return [];
+    }
+
+    const result: string[] = [];
+
+    for (let i = 0; i < args.length; i += 1) {
+      const rawArg = typeof args[i] === 'string' ? args[i]! : String(args[i] ?? '');
+
+      if ((rawArg === '-e' || rawArg === '--env') && typeof args[i + 1] === 'string') {
+        result.push(rawArg);
+        const nextArg = args[i + 1]!;
+        const envKv = ENV_KV_ARG_REGEX.exec(nextArg);
+        if (envKv?.[1] && envKv[2] !== undefined && isSensitiveFieldName(envKv[1])) {
+          const direct = this.redactString(envKv[2]);
+          const maskedVal =
+            direct.totalRedactions > 0
+              ? direct.value
+              : isLikelyNonSecretValue(envKv[2], { explicitSensitiveField: true })
+                ? envKv[2]
+                : '[REDACTED:ENV_SECRET]';
+          result.push(`${envKv[1]}=${maskedVal}`);
+        } else {
+          result.push(this.redactString(nextArg).value);
+        }
+        i += 1;
+        continue;
+      }
+
+      const inlineOpt = CLI_INLINE_OPT_REGEX.exec(rawArg);
+      if (inlineOpt?.[1] && inlineOpt[2] && inlineOpt[3] !== undefined) {
+        const flagWithDashes = inlineOpt[1];
+        const flagKey = inlineOpt[2];
+        const rawVal = inlineOpt[3];
+        if (isSensitiveFieldName(flagKey)) {
+          const direct = this.redactString(rawVal);
+          const maskedVal =
+            direct.totalRedactions > 0
+              ? direct.value
+              : isLikelyNonSecretValue(rawVal, { explicitSensitiveField: true })
+                ? rawVal
+                : '[REDACTED:ENV_SECRET]';
+          result.push(`${flagWithDashes}=${maskedVal}`);
+          continue;
+        }
+      }
+
+      const splitOpt = CLI_SPLIT_OPT_REGEX.exec(rawArg);
+      if (
+        splitOpt?.[1] &&
+        isSensitiveFieldName(splitOpt[1]) &&
+        typeof args[i + 1] === 'string' &&
+        !args[i + 1]!.startsWith('-')
+      ) {
+        result.push(rawArg);
+        const nextVal = args[i + 1]!;
+        const direct = this.redactString(nextVal);
+        const maskedVal =
+          direct.totalRedactions > 0
+            ? direct.value
+            : isLikelyNonSecretValue(nextVal, { explicitSensitiveField: true })
+              ? nextVal
+              : '[REDACTED:ENV_SECRET]';
+        result.push(maskedVal);
+        i += 1;
+        continue;
+      }
+
+      result.push(this.redactString(rawArg).value);
+    }
+
+    return result;
   }
 
   public redactValue<T>(input: T): RedactionResult<T> {
@@ -536,6 +894,8 @@ export class SecretRedactor {
     let current = input;
 
     if (current.length >= 8) {
+      current = redactPemBlocksLinear(current, acc);
+
       for (const rule of BUILTIN_DIRECT_RULES) {
         rule.regex.lastIndex = 0;
         current = current.replace(rule.regex, (matched) => {
@@ -557,14 +917,7 @@ export class SecretRedactor {
         return `${prefix}${placeholder}`;
       });
 
-      COOKIE_SECRET_REGEX.lastIndex = 0;
-      current = current.replace(COOKIE_SECRET_REGEX, (full, prefix: string, val: string) => {
-        if (isFullyRedactedPlaceholder(val)) {
-          return full;
-        }
-        acc.record('cookie_secret', '[REDACTED:COOKIE_SECRET]', 1);
-        return `${prefix}[REDACTED:COOKIE_SECRET]`;
-      });
+      current = redactCookieHeadersLinear(current, acc);
 
       URL_QUERY_SECRET_REGEX.lastIndex = 0;
       current = current.replace(URL_QUERY_SECRET_REGEX, (full, prefix: string, val: string) => {
@@ -611,101 +964,7 @@ export class SecretRedactor {
       },
     );
 
-    ENV_LINE_REGEX.lastIndex = 0;
-    current = current.replace(
-      ENV_LINE_REGEX,
-      (
-        full,
-        lineBreak: string,
-        assignPrefix: string,
-        keyName: string,
-        doubleQuotedVal: string | undefined,
-        singleQuotedVal: string | undefined,
-        unquotedVal: string | undefined,
-      ) => {
-        if (!isSensitiveFieldName(keyName)) {
-          return full;
-        }
-
-        if (doubleQuotedVal !== undefined) {
-          if (isLikelyNonSecretValue(doubleQuotedVal, { explicitSensitiveField: true })) {
-            return full;
-          }
-          acc.record('env_secret', '[REDACTED:ENV_SECRET]', 1);
-          return `${lineBreak}${assignPrefix}"[REDACTED:ENV_SECRET]"`;
-        }
-
-        if (singleQuotedVal !== undefined) {
-          if (isLikelyNonSecretValue(singleQuotedVal, { explicitSensitiveField: true })) {
-            return full;
-          }
-          acc.record('env_secret', '[REDACTED:ENV_SECRET]', 1);
-          return `${lineBreak}${assignPrefix}'[REDACTED:ENV_SECRET]'`;
-        }
-
-        const rawUnquoted = (unquotedVal ?? '').trimEnd();
-        const trailingWs = (unquotedVal ?? '').slice(rawUnquoted.length);
-        const isEnvStyleUpperKey = /^[A-Z][A-Z0-9_]+$/.test(keyName);
-        const hasLeadingIndentWithoutExport =
-          /^[ \t]+/.test(assignPrefix) && !/^[ \t]*export[ \t]+/.test(assignPrefix);
-
-        if (
-          !isEnvStyleUpperKey &&
-          (hasLeadingIndentWithoutExport || CODE_EXPRESSION_RHS_REGEX.test(rawUnquoted))
-        ) {
-          return full;
-        }
-
-        if (isLikelyNonSecretValue(rawUnquoted, { explicitSensitiveField: isEnvStyleUpperKey })) {
-          return full;
-        }
-
-        acc.record('env_secret', '[REDACTED:ENV_SECRET]', 1);
-        return `${lineBreak}${assignPrefix}[REDACTED:ENV_SECRET]${trailingWs}`;
-      },
-    );
-
-    YAML_LINE_REGEX.lastIndex = 0;
-    current = current.replace(
-      YAML_LINE_REGEX,
-      (
-        full,
-        lineBreak: string,
-        keyPrefix: string,
-        keyName: string,
-        dqVal: string | undefined,
-        sqVal: string | undefined,
-        uqVal: string | undefined,
-      ) => {
-        if (!isSensitiveFieldName(keyName)) {
-          return full;
-        }
-        if (dqVal !== undefined) {
-          if (isLikelyNonSecretValue(dqVal, { explicitSensitiveField: true })) {
-            return full;
-          }
-          acc.record('env_secret', '[REDACTED:ENV_SECRET]', 1);
-          return `${lineBreak}${keyPrefix}"[REDACTED:ENV_SECRET]"`;
-        }
-        if (sqVal !== undefined) {
-          if (isLikelyNonSecretValue(sqVal, { explicitSensitiveField: true })) {
-            return full;
-          }
-          acc.record('env_secret', '[REDACTED:ENV_SECRET]', 1);
-          return `${lineBreak}${keyPrefix}'[REDACTED:ENV_SECRET]'`;
-        }
-        const rawUnquoted = (uqVal ?? '').trimEnd();
-        const trailingWs = (uqVal ?? '').slice(rawUnquoted.length);
-        if (
-          CODE_EXPRESSION_RHS_REGEX.test(rawUnquoted) ||
-          isLikelyNonSecretValue(rawUnquoted, { explicitSensitiveField: true })
-        ) {
-          return full;
-        }
-        acc.record('env_secret', '[REDACTED:ENV_SECRET]', 1);
-        return `${lineBreak}${keyPrefix}[REDACTED:ENV_SECRET]${trailingWs}`;
-      },
-    );
+    current = redactEnvAndYamlLinesLinear(current, acc);
 
     JSON_UNESCAPED_KV_REGEX.lastIndex = 0;
     current = current.replace(

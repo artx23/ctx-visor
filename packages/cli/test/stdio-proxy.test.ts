@@ -642,7 +642,7 @@ describe('ZombieReaper lifecycle', () => {
       process.execPath,
       [distBin, 'wrap', '--server', 'tree', '--', process.execPath, '-e', leaderScript],
       {
-        env: { ...process.env, CTX_VISOR_HOME: homeDir },
+        env: { ...process.env, CTX_VISOR_HOME: homeDir, CTX_VISOR_AUTOSTART_DAEMON: '0' },
         stdio: ['pipe', 'pipe', 'pipe'],
       },
     );
@@ -677,7 +677,7 @@ describe('ZombieReaper lifecycle', () => {
       process.execPath,
       [distBin, 'wrap', '--server', 'crashy', '--', process.execPath, '-e', 'process.exit(9)'],
       {
-        env: { ...process.env, CTX_VISOR_HOME: homeDir },
+        env: { ...process.env, CTX_VISOR_HOME: homeDir, CTX_VISOR_AUTOSTART_DAEMON: '0' },
         stdio: ['pipe', 'pipe', 'pipe'],
       },
     );
@@ -715,7 +715,7 @@ describe('ZombieReaper lifecycle', () => {
       process.execPath,
       [distBin, 'wrap', '--server', 'mock', '--', process.execPath, mockServerFixture],
       {
-        env: { ...process.env, CTX_VISOR_HOME: homeDir },
+        env: { ...process.env, CTX_VISOR_HOME: homeDir, CTX_VISOR_AUTOSTART_DAEMON: '0' },
         input: requests,
         encoding: 'utf8',
       },

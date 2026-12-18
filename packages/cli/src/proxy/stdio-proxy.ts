@@ -72,6 +72,7 @@ export type ProxyTelemetryEvent =
       serverName: string;
       tools: ToolCatalogEntry[];
       totalEstimatedTokens: number;
+      isPartialPage?: boolean;
       timestamp: string;
     };
 
@@ -103,6 +104,7 @@ interface TrackedAgentRequest {
   toolName?: string;
   startedAtMs: number;
   progressTokenKey?: string;
+  hasCursorParam?: boolean;
 }
 
 const MAX_PENDING_REQUESTS = 4_096;
@@ -539,9 +541,15 @@ export class StdioProxySession {
     }
 
     if (id !== undefined) {
+      const hasCursorParam =
+        method === 'tools/list' &&
+        isPlainObject(message.params) &&
+        typeof message.params.cursor === 'string' &&
+        message.params.cursor.length > 0;
       this.pendingRequests.set(encodeRpcIdKey(id), {
         method,
         startedAtMs: performance.now(),
+        hasCursorParam,
       });
     }
 
@@ -946,11 +954,17 @@ export class StdioProxySession {
           }
         }
 
+        const isPartialPage =
+          Boolean(tracked.hasCursorParam) ||
+          (typeof resObj.nextCursor === 'string' && resObj.nextCursor.length > 0);
+
+        // `safeMessage` was already redacted above, so `rawTool` fields are pre-redacted.
         this.emitTelemetrySafe({
           type: 'tools_catalog',
-          serverName: this.serverName,
+          serverName: this.redactor.redactString(this.serverName).value,
           tools: catalogEntries,
           totalEstimatedTokens,
+          isPartialPage,
           timestamp: new Date().toISOString(),
         });
 
@@ -1075,6 +1089,46 @@ export class StdioProxySession {
     return undefined;
   }
 
+  private sanitizeRpcMetadata(params: {
+    rpcId?: JsonRpcId;
+    method?: string;
+    toolName?: string;
+    policyDecision?: PolicyDecision;
+  }): {
+    safeServerName: string;
+    safeRpcId?: JsonRpcId;
+    safeMethod?: string;
+    safeToolName?: string;
+    safePolicyDecision?: PolicyDecision;
+  } {
+    const safeRpcId =
+      typeof params.rpcId === 'string'
+        ? this.redactor.redactString(params.rpcId).value
+        : params.rpcId;
+    const safePolicyDecision: PolicyDecision | undefined = params.policyDecision
+      ? {
+          ...params.policyDecision,
+          ruleId:
+            params.policyDecision.ruleId !== undefined
+              ? this.redactor.redactString(params.policyDecision.ruleId).value
+              : undefined,
+          reason: this.redactor.redactString(params.policyDecision.reason).value,
+        }
+      : undefined;
+
+    return {
+      safeServerName: this.redactor.redactString(this.serverName).value,
+      safeRpcId,
+      safeMethod:
+        params.method !== undefined ? this.redactor.redactString(params.method).value : undefined,
+      safeToolName:
+        params.toolName !== undefined
+          ? this.redactor.redactString(params.toolName).value
+          : undefined,
+      safePolicyDecision,
+    };
+  }
+
   private recordRpcTelemetry(params: {
     direction: 'agent_to_server' | 'server_to_agent';
     rpcId?: JsonRpcId;
@@ -1089,18 +1143,19 @@ export class StdioProxySession {
       return;
     }
     const redaction = this.redactor.redactValue(params.rawPayload);
+    const meta = this.sanitizeRpcMetadata(params);
     this.emitTelemetrySafe({
       type: 'rpc_event',
       direction: params.direction,
-      serverName: this.serverName,
-      rpcId: params.rpcId,
-      method: params.method,
-      toolName: params.toolName,
+      serverName: meta.safeServerName,
+      rpcId: meta.safeRpcId,
+      method: meta.safeMethod,
+      toolName: meta.safeToolName,
       latencyMs: params.latencyMs,
       estimatedTokens: estimatePayloadTokensFast(redaction.value),
       redactionHits: redaction.hits,
       blocked: params.blocked,
-      policyDecision: params.policyDecision,
+      policyDecision: meta.safePolicyDecision,
       payload: redaction.value,
       timestamp: new Date().toISOString(),
     });
@@ -1118,13 +1173,14 @@ export class StdioProxySession {
     if (!this.onTelemetry) {
       return;
     }
+    const meta = this.sanitizeRpcMetadata(params);
     this.emitTelemetrySafe({
       type: 'rpc_event',
       direction: params.direction,
-      serverName: this.serverName,
-      rpcId: params.rpcId,
-      method: params.method,
-      toolName: params.toolName,
+      serverName: meta.safeServerName,
+      rpcId: meta.safeRpcId,
+      method: meta.safeMethod,
+      toolName: meta.safeToolName,
       latencyMs: params.latencyMs,
       estimatedTokens: estimatePayloadTokensFast(params.payload),
       redactionHits: params.redactionHits,
@@ -1139,8 +1195,7 @@ export class StdioProxySession {
       return;
     }
     try {
-      const sanitizedEvent = this.redactor.redactValue(event).value;
-      const maybePromise = this.onTelemetry(sanitizedEvent);
+      const maybePromise = this.onTelemetry(event);
       if (maybePromise && typeof (maybePromise as Promise<void>).catch === 'function') {
         (maybePromise as Promise<void>).catch(() => {});
       }

@@ -5,6 +5,7 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 import { runCli } from '../src/cli.js';
+import { buildDaemonNodeExecArgs } from '../src/daemon/autostart.js';
 import { resolveSpawnTarget } from '../src/proxy/win32-command.js';
 import { getVisorPaths, resolveVisorHome } from '../src/shared/paths.js';
 import { CTX_VISOR_VERSION } from '../src/shared/version.js';
@@ -15,6 +16,7 @@ const cliRoot = resolve(testDir, '..');
 const distDir = resolve(cliRoot, 'dist');
 const distBin = resolve(distDir, 'bin.js');
 const distWrapEntry = resolve(distDir, 'wrap-entry.js');
+const distDaemonEntry = resolve(distDir, 'daemon-entry.js');
 const distUiIndex = resolve(distDir, 'ui/index.html');
 
 const createdTempDirs: string[] = [];
@@ -151,6 +153,7 @@ describe('CLI packaging & fast-path bundle invariants', () => {
 
     expect(existsSync(distBin)).toBe(true);
     expect(existsSync(distWrapEntry)).toBe(true);
+    expect(existsSync(distDaemonEntry)).toBe(true);
 
     const reachable = collectReachableStaticBundleSources([distBin, distWrapEntry]);
     const combinedSource = Array.from(reachable.values()).join('\n');
@@ -158,7 +161,15 @@ describe('CLI packaging & fast-path bundle invariants', () => {
 
     for (const [filePath, source] of reachable.entries()) {
       expect(source, `Forbidden sqlite import in ${filePath}`).not.toMatch(/['"](?:node:)?sqlite['"]/);
+      expect(source, `Forbidden node:http import in ${filePath}`).not.toMatch(/['"](?:node:)?http['"]/);
       expect(source, `Forbidden gpt-tokenizer in ${filePath}`).not.toContain('gpt-tokenizer');
+      expect(source, `Forbidden console.log in ${filePath}`).not.toContain('console.log(');
+    }
+
+    const daemonReachable = collectReachableStaticBundleSources([distDaemonEntry]);
+    const combinedDaemonSource = Array.from(daemonReachable.values()).join('\n');
+    expect(combinedDaemonSource).toContain('node:sqlite');
+    for (const [filePath, source] of daemonReachable.entries()) {
       expect(source, `Forbidden console.log in ${filePath}`).not.toContain('console.log(');
     }
   });
@@ -183,7 +194,7 @@ describe('CLI packaging & fast-path bundle invariants', () => {
       process.execPath,
       [distBin, 'wrap', '--server', 'github', '--', process.execPath, '-e', 'process.exit(0)'],
       {
-        env: { ...process.env, CTX_VISOR_HOME: tempHome },
+        env: { ...process.env, CTX_VISOR_HOME: tempHome, CTX_VISOR_AUTOSTART_DAEMON: '0' },
         encoding: 'utf8',
       },
     );
@@ -206,6 +217,29 @@ describe('CLI packaging & fast-path bundle invariants', () => {
         encoding: 'utf8',
       },
     );
-    expect(Number(benchOut.trim())).toBeLessThan(150);
+    expect(Number(benchOut.trim())).toBeLessThan(50);
+
+    expect(buildDaemonNodeExecArgs('/dist/daemon-entry.js', '22.5.0')).toEqual([
+      '--no-warnings',
+      '--experimental-sqlite',
+      '/dist/daemon-entry.js',
+    ]);
+    expect(buildDaemonNodeExecArgs('/dist/daemon-entry.js', '22.13.0')).toEqual([
+      '--no-warnings',
+      '/dist/daemon-entry.js',
+    ]);
+    expect(buildDaemonNodeExecArgs('/dist/daemon-entry.js', '23.2.0')).toEqual([
+      '--no-warnings',
+      '--experimental-sqlite',
+      '/dist/daemon-entry.js',
+    ]);
+    expect(buildDaemonNodeExecArgs('/dist/daemon-entry.js', '23.4.0')).toEqual([
+      '--no-warnings',
+      '/dist/daemon-entry.js',
+    ]);
+    expect(buildDaemonNodeExecArgs('/dist/daemon-entry.js', '26.15.0')).toEqual([
+      '--no-warnings',
+      '/dist/daemon-entry.js',
+    ]);
   });
 });

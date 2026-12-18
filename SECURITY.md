@@ -15,21 +15,21 @@
 
 ## Security Controls
 
-### Active in `ctx-visor wrap`
+### Active in `ctx-visor wrap` & Local Daemon
 
 1. **In-Stream Secret Redaction (`Secret Shield`):**
    - Masks API tokens, bearer headers, cookies, JWTs, PEM private keys, database connection URIs, and `.env` / YAML credentials in `stdio` responses and stderr diagnostics before forwarding bytes to the agent.
 2. **Fail-Closed Policy Evaluation (`Policy Gate`):**
    - Blocks disabled tools, explicit `deny` rules, and `.ctx-visor` state/policy file tampering (`tools/call` and `resources/read`), returning structured MCP `isError: true` results on tool calls without dropping the JSON-RPC transport.
    - If `policies.json` becomes corrupted or unreadable, `wrap` preserves prior `deny` and disabled-tool constraints while escalating unknown mutations to human approval (`ask`).
-
-### Planned `v0.1.0` Daemon & CLI Controls
-
 3. **Loopback-Only Binding & Local Auth (`127.0.0.1:4820`):**
    - The local daemon binds strictly to `127.0.0.1` and validates `Host` headers against DNS rebinding.
-   - Mutating REST endpoints and WebSocket handshakes validate `Origin` headers and require a per-session random token stored in `~/.ctx-visor/daemon.json` (`0600` on POSIX).
-4. **Zero Plaintext Secret Persistence:**
-   - Events sent to `~/.ctx-visor/state.db` are redacted prior to IPC transmission and storage; redaction telemetry records only rule identifiers and counts.
+   - Mutating REST endpoints and WebSocket handshakes validate `Origin` headers and require a per-session 256-bit random token stored in `~/.ctx-visor/daemon.json` (`0600` on POSIX).
+4. **Zero Plaintext Secret Persistence (`node:sqlite` WAL):**
+   - Events sent to `~/.ctx-visor/state.db` are redacted in `wrap` prior to IPC transmission and scrubbed a second time inside the daemon storage layer before insertion; `redaction_hits` records only rule identifiers and counts.
+
+### Planned `v0.1.0` Config Discovery Controls
+
 5. **Atomic Configuration Backups:**
    - Before modifying agent config files (`~/.codex/config.toml`, Claude Code, Cursor, Claude Desktop), `ctx-visor init` writes full backups and SHA-256 digests under `~/.ctx-visor/backups/<timestamp>/` and updates targets via atomic rename.
 

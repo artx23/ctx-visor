@@ -1,0 +1,62 @@
+export const REDACTED_PLACEHOLDER_REGEX = /\[REDACTED:[A-Z0-9_]+\]/g;
+const SPOOFING_UNICODE_REGEX = /[\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF]/g;
+
+export function escapeVisualSpoofingText(text: string): string {
+  return text.replace(SPOOFING_UNICODE_REGEX, (ch) => {
+    const hex = ch.charCodeAt(0).toString(16).toUpperCase().padStart(4, '0');
+    return `\\u${hex}`;
+  });
+}
+
+export function formatTokensCompact(tokens: number): string {
+  if (!Number.isFinite(tokens) || tokens <= 0) {
+    return '0';
+  }
+  if (tokens < 1_000) {
+    return String(Math.round(tokens));
+  }
+  if (tokens < 1_000_000) {
+    const k = tokens / 1_000;
+    return `${k >= 100 ? Math.round(k) : k.toFixed(1).replace(/\.0$/, '')}k`;
+  }
+  const m = tokens / 1_000_000;
+  return `${m.toFixed(2).replace(/\.?0+$/, '')}M`;
+}
+
+export function formatInteger(value: number): string {
+  return Math.round(value).toLocaleString('en-US');
+}
+
+export function formatDurationShort(ms: number): string {
+  if (!Number.isFinite(ms) || ms < 0) {
+    return '—';
+  }
+  if (ms < 1_000) {
+    return `${Math.round(ms)}ms`;
+  }
+  const sec = Math.floor(ms / 1_000);
+  if (sec < 60) {
+    return `${sec}s`;
+  }
+  const min = Math.floor(sec / 60);
+  const remSec = sec % 60;
+  if (min < 60) {
+    return `${min}m ${remSec}s`;
+  }
+  const hr = Math.floor(min / 60);
+  const remMin = min % 60;
+  return `${hr}h ${remMin}m`;
+}
+
+export function formatTimeHms(iso: string): string {
+  const ts = Date.parse(iso);
+  if (!Number.isFinite(ts)) {
+    return iso;
+  }
+  const date = new Date(ts);
+  const hh = String(date.getHours()).padStart(2, '0');
+  const mm = String(date.getMinutes()).padStart(2, '0');
+  const ss = String(date.getSeconds()).padStart(2, '0');
+  const ms = String(date.getMilliseconds()).padStart(3, '0');
+  return `${hh}:${mm}:${ss}.${ms}`;
+}

@@ -1,15 +1,63 @@
 @import "tailwindcss";
+@import "../components/ui/kit.css";
 
 @theme {
   --color-visor-bg: #07090e;
   --color-visor-surface: #0e121b;
   --color-visor-elevated: #151b28;
+  --color-visor-hover: #1b2334;
   --color-visor-border: #1f293d;
+  --color-visor-border-strong: #2d3b56;
   --color-visor-fg: #e6edf7;
-  --color-visor-muted: #8b9bb4;
+  --color-visor-muted: #9aaac4;
+  --color-visor-subtle: #8696b0;
   --color-visor-accent: #22d3ee;
   --color-visor-ok: #10b981;
   --color-visor-warn: #f59e0b;
   --color-visor-danger: #f43f5e;
   --font-mono: "JetBrains Mono", "SF Mono", "Fira Code", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+}
+
+:root {
+  color-scheme: dark;
+  accent-color: var(--color-visor-accent);
+  --visor-scrollbar-track: #0b0f17;
+  --visor-scrollbar-thumb: #4b5d7a;
+  scrollbar-color: var(--visor-scrollbar-thumb) var(--visor-scrollbar-track);
+}
+
+@supports not (scrollbar-color: auto) {
+  ::-webkit-scrollbar {
+    width: 10px;
+    height: 10px;
+  }
+
+  ::-webkit-scrollbar-track {
+    background: var(--visor-scrollbar-track);
+  }
+
+  ::-webkit-scrollbar-thumb {
+    background: var(--visor-scrollbar-thumb);
+    border-radius: 5px;
+  }
+}
+
+th[aria-sort] .sort-indicator {
+  opacity: 1;
+  color: var(--color-visor-accent);
+}
+
+th:not([aria-sort]) .sort-indicator {
+  opacity: 0.45;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
 }

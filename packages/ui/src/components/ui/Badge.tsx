@@ -4,6 +4,9 @@ export type BadgeTone = 'neutral' | 'accent' | 'ok' | 'warn' | 'danger';
 
 export interface BadgeProps {
   tone?: BadgeTone;
+  dot?: boolean;
+  pulse?: boolean;
+  className?: string;
   children: ReactNode;
 }
 
@@ -15,11 +18,31 @@ const TONE_CLASSES: Record<BadgeTone, string> = {
   danger: 'border-visor-danger/40 bg-visor-danger/10 text-visor-danger',
 };
 
-export function Badge({ tone = 'neutral', children }: BadgeProps) {
+const DOT_CLASSES: Record<BadgeTone, string> = {
+  neutral: 'bg-visor-muted',
+  accent: 'bg-visor-accent',
+  ok: 'bg-visor-ok',
+  warn: 'bg-visor-warn',
+  danger: 'bg-visor-danger',
+};
+
+export function Badge({
+  tone = 'neutral',
+  dot = false,
+  pulse = false,
+  className = '',
+  children,
+}: BadgeProps) {
   return (
     <span
-      className={`inline-flex items-center rounded border px-2 py-0.5 font-mono text-xs font-medium ${TONE_CLASSES[tone]}`}
+      className={`inline-flex items-center gap-1.5 rounded border px-2 py-0.5 font-mono text-xs font-medium whitespace-nowrap ${TONE_CLASSES[tone]} ${className}`.trim()}
     >
+      {dot && (
+        <span
+          aria-hidden="true"
+          className={`inline-block size-1.5 rounded-full ${DOT_CLASSES[tone]} ${pulse ? 'animate-pulse' : ''}`.trim()}
+        />
+      )}
       {children}
     </span>
   );

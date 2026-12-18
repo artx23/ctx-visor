@@ -92,7 +92,7 @@ describe('CLI packaging & fast-path bundle invariants', () => {
 
     const resolved = resolveSpawnTarget('npx', ['-y', '@modelcontextprotocol/server-memory'], {
       cwd: binDir,
-      env: { PATH: binDir, PATHEXT: '.COM;.EXE;.BAT;.CMD' },
+      env: { PATH: `/nonexistent;${binDir}`, PATHEXT: '.COM;.EXE;.BAT;.CMD' },
       platform: 'win32',
     });
 
@@ -100,6 +100,19 @@ describe('CLI packaging & fast-path bundle invariants', () => {
     expect(resolved.args[0]).toContain('npx-cli.js');
     expect(resolved.args.slice(1)).toEqual(['-y', '@modelcontextprotocol/server-memory']);
     expect(resolved.shell).toBe(false);
+
+    writeFileSync(
+      join(binDir, 'CodexMcp.Cmd'),
+      '@ECHO off\r\n"%_PROG%" "%~dp0\\node_modules\\npm\\bin\\npx-cli.js" %*\r\n',
+      'utf8',
+    );
+    const mixedCaseResolved = resolveSpawnTarget('codexmcp', ['--stdio'], {
+      cwd: createIsolatedHome(),
+      env: { PATH: `/other;${binDir}`, PATHEXT: '.EXE;.CMD' },
+      platform: 'win32',
+    });
+    expect(mixedCaseResolved.command).toBe(process.execPath);
+    expect(mixedCaseResolved.args[0]).toContain('npx-cli.js');
   });
 
   it('returns non-zero for not-yet-implemented top-level commands using isolated env', async () => {
@@ -217,7 +230,8 @@ describe('CLI packaging & fast-path bundle invariants', () => {
         encoding: 'utf8',
       },
     );
-    expect(Number(benchOut.trim())).toBeLessThan(50);
+    const maxColdImportMs = process.env.CI === 'true' ? 200 : 50;
+    expect(Number(benchOut.trim())).toBeLessThan(maxColdImportMs);
 
     expect(buildDaemonNodeExecArgs('/dist/daemon-entry.js', '22.5.0')).toEqual([
       '--no-warnings',

@@ -1,5 +1,5 @@
-import { existsSync, readFileSync, statSync } from 'node:fs';
-import { delimiter, dirname, extname, isAbsolute, join, resolve } from 'node:path';
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { basename, delimiter, dirname, extname, isAbsolute, join, resolve } from 'node:path';
 
 export interface ResolvedSpawnTarget {
   command: string;
@@ -18,6 +18,24 @@ function isRegularFile(filePath: string): boolean {
   }
 }
 
+function findCaseInsensitiveFileInDir(targetFilePath: string): string | undefined {
+  const dir = dirname(targetFilePath);
+  const wantedLower = basename(targetFilePath).toLowerCase();
+  try {
+    for (const entry of readdirSync(dir)) {
+      if (entry.toLowerCase() === wantedLower) {
+        const matched = join(dir, entry);
+        if (isRegularFile(matched)) {
+          return matched;
+        }
+      }
+    }
+  } catch {
+    // Directory does not exist or is unreadable.
+  }
+  return undefined;
+}
+
 function findWin32Executable(
   command: string,
   cwd: string | undefined,
@@ -31,12 +49,23 @@ function findWin32Executable(
     .filter(Boolean);
 
   const hasPathSeparator = command.includes('\\') || command.includes('/');
+  const pathSeparator = pathEnv.includes(';') ? ';' : delimiter;
   const searchDirs = hasPathSeparator
     ? [cwd ?? process.cwd()]
-    : [cwd ?? process.cwd(), ...pathEnv.split(delimiter).filter(Boolean)];
+    : [cwd ?? process.cwd(), ...pathEnv.split(pathSeparator).filter(Boolean)];
 
   const hasExplicitExt = extname(command).length > 0;
-  const candidateSuffixes = hasExplicitExt ? ['', ...extensions] : extensions;
+  const rawSuffixes = hasExplicitExt ? ['', ...extensions] : extensions;
+  const candidateSuffixes: string[] = [];
+  for (const suffix of rawSuffixes) {
+    if (!candidateSuffixes.includes(suffix)) {
+      candidateSuffixes.push(suffix);
+    }
+    const lower = suffix.toLowerCase();
+    if (!candidateSuffixes.includes(lower)) {
+      candidateSuffixes.push(lower);
+    }
+  }
 
   for (const dir of searchDirs) {
     const base = isAbsolute(command) ? command : resolve(dir, command);
@@ -44,6 +73,10 @@ function findWin32Executable(
       const candidate = `${base}${suffix}`;
       if (existsSync(candidate) && isRegularFile(candidate)) {
         return candidate;
+      }
+      const ciMatch = findCaseInsensitiveFileInDir(candidate);
+      if (ciMatch) {
+        return ciMatch;
       }
     }
   }
@@ -106,7 +139,8 @@ export function resolveSpawnTarget(
       };
     }
 
-    const comSpec = env.ComSpec ?? env.COMSPEC ?? join(env.SystemRoot ?? 'C:\\Windows', 'System32', 'cmd.exe');
+    const comSpec =
+      env.ComSpec ?? env.COMSPEC ?? join(env.SystemRoot ?? 'C:\\Windows', 'System32', 'cmd.exe');
     const cmdLine = [quoteCmdArg(resolved), ...args.map(quoteCmdArg)].join(' ');
     return {
       command: comSpec,

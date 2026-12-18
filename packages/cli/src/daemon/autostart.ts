@@ -143,9 +143,7 @@ export async function ensureDaemonRunning(options: EnsureDaemonOptions = {}): Pr
         const lockActivelyBooting = isLockWithinActiveStartupWindow(currentLock);
 
         if (!lockActivelyBooting) {
-          const claim = tryAcquireDaemonLock(paths.daemonLockFile, 'spawner', {
-            forceEvictStale: true,
-          });
+          const claim = tryAcquireDaemonLock(paths.daemonLockFile, 'spawner');
           if (claim.acquired) {
             spawnedBySelf = true;
             ownedSpawnerNonce = claim.nonce;

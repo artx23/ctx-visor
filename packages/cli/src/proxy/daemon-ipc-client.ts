@@ -21,7 +21,7 @@ const MAX_BUFFERED_BYTES = 4 * 1024 * 1024;
 const INITIAL_BACKOFF_MS = 100;
 const MAX_BACKOFF_MS = 4_000;
 const DEFAULT_APPROVAL_CONNECT_WAIT_MS = 1_800;
-const TOTAL_CLOSE_DEADLINE_MS = 2_500;
+const TOTAL_CLOSE_DEADLINE_MS = 3_000;
 
 interface BufferedTelemetryItem {
   serialized: string;
@@ -243,14 +243,26 @@ export class DaemonIpcClient {
     });
 
     const gracefulSequence = (async (): Promise<'done'> => {
-      if (!this.isSocketReady && this.connecting && this.telemetryBuffer.length > 0) {
-        await new Promise<void>((resolveConnect) => {
-          const onSettled = () => {
-            this.connectWaiters.delete(onSettled);
-            resolveConnect();
-          };
-          this.connectWaiters.add(onSettled);
-        });
+      if (!this.isSocketReady && this.telemetryBuffer.length > 0 && this.autoStartDaemon) {
+        if (!this.connecting) {
+          void this.connectOnce();
+        }
+        while (!this.isSocketReady && (this.connecting || this.reconnectTimer !== undefined)) {
+          if (this.reconnectTimer !== undefined) {
+            clearTimeout(this.reconnectTimer);
+            this.reconnectTimer = undefined;
+            void this.connectOnce();
+          }
+          if (!this.isSocketReady && this.connecting) {
+            await new Promise<void>((resolveConnect) => {
+              const onSettled = () => {
+                this.connectWaiters.delete(onSettled);
+                resolveConnect();
+              };
+              this.connectWaiters.add(onSettled);
+            });
+          }
+        }
       }
 
       this.disposed = true;

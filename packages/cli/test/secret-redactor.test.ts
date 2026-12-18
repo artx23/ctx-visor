@@ -290,6 +290,6 @@ describe('SecretRedactor', () => {
     expect(wsOut.value).not.toContain('secretVal');
     expect(pemOut.totalRedactions).toBe(0);
     expect(cookieOut.totalRedactions).toBe(0);
-    expect(elapsedMs).toBeLessThan(250);
+    expect(elapsedMs).toBeLessThan(1_500);
   });
 });

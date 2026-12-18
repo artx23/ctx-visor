@@ -511,16 +511,32 @@ function withPolicyFileLock<T>(targetFile: string, fn: () => T): T {
   }
 }
 
+export class PolicyDegradedError extends Error {
+  public constructor(message: string) {
+    super(message);
+    this.name = 'PolicyDegradedError';
+  }
+}
+
+export interface UpdatePolicyStoreOptions extends PolicyStoreOptions {
+  requireExistingValidFile?: boolean;
+}
+
 export function updatePolicyConfigAtomic(
   mutator: (current: PolicyConfig) => PolicyConfig,
-  options?: PolicyStoreOptions,
+  options?: UpdatePolicyStoreOptions,
 ): PolicyConfig {
   const targetFile = resolveTargetPoliciesFile(options);
   return withPolicyFileLock(targetFile, () => {
     const loaded = loadPolicyConfig(options);
     if (loaded.corrupted) {
-      throw new Error(
+      throw new PolicyDegradedError(
         `Refusing to mutate corrupted policies.json: ${loaded.warnings.join('; ')}`,
+      );
+    }
+    if (options?.requireExistingValidFile && !loaded.exists) {
+      throw new PolicyDegradedError(
+        'Refusing to mutate policies because previously active policies.json was removed from disk.',
       );
     }
     const nextConfig = mutator(loaded.config);

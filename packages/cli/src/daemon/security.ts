@@ -97,9 +97,14 @@ export class DaemonAuthManager {
   private readonly masterToken: string;
   private readonly bootstrapCodes = new Map<string, number>();
   private readonly uiSessions = new Map<string, number>();
+  private readonly onUiSessionInvalidated?: (token: string) => void;
 
-  public constructor(masterToken: string) {
+  public constructor(
+    masterToken: string,
+    options: { onUiSessionInvalidated?: (token: string) => void } = {},
+  ) {
     this.masterToken = masterToken;
+    this.onUiSessionInvalidated = options.onUiSessionInvalidated;
   }
 
   public issueOneTimeUiBootstrapCode(ttlMs = BOOTSTRAP_CODE_TTL_MS): {
@@ -152,6 +157,7 @@ export class DaemonAuthManager {
         break;
       }
       this.uiSessions.delete(oldest);
+      this.onUiSessionInvalidated?.(oldest);
     }
 
     const uiToken = generateDaemonAuthToken();
@@ -184,21 +190,44 @@ export class DaemonAuthManager {
     return { authorized: false };
   }
 
-  public verifyUiWebSocketUpgrade(req: IncomingMessage): boolean {
+  public verifyUiWebSocketUpgrade(
+    req: IncomingMessage,
+  ): { authorized: true; token: string; expiresAtMs: number } | { authorized: false } {
     const { token: subprotoToken, hasV1Protocol } = extractWsSubprotocolToken(req);
-    if (hasV1Protocol && subprotoToken && this.verifyUiToken(subprotoToken)) {
-      return true;
+    if (hasV1Protocol && subprotoToken) {
+      const match = this.matchActiveUiSession(subprotoToken);
+      if (match) {
+        return { authorized: true, token: match.token, expiresAtMs: match.expiresAtMs };
+      }
     }
     const bearer = extractBearerHeaderToken(req);
-    return bearer !== undefined && this.verifyUiToken(bearer);
+    if (bearer !== undefined) {
+      const match = this.matchActiveUiSession(bearer);
+      if (match) {
+        return { authorized: true, token: match.token, expiresAtMs: match.expiresAtMs };
+      }
+    }
+    return { authorized: false };
+  }
+
+  public isUiSessionActive(token: string): boolean {
+    this.evictExpired();
+    const expiresAtMs = this.uiSessions.get(token);
+    return expiresAtMs !== undefined && Date.now() < expiresAtMs;
   }
 
   private verifyUiToken(candidate: string): boolean {
+    return this.matchActiveUiSession(candidate) !== undefined;
+  }
+
+  private matchActiveUiSession(
+    candidate: string,
+  ): { token: string; expiresAtMs: number } | undefined {
     this.evictExpired();
-    let matched = false;
-    for (const activeUiToken of this.uiSessions.keys()) {
+    let matched: { token: string; expiresAtMs: number } | undefined;
+    for (const [activeUiToken, expiresAtMs] of this.uiSessions.entries()) {
       if (isTokenEqualConstantTime(activeUiToken, candidate)) {
-        matched = true;
+        matched = { token: activeUiToken, expiresAtMs };
       }
     }
     return matched;
@@ -214,6 +243,7 @@ export class DaemonAuthManager {
     for (const [token, expires] of Array.from(this.uiSessions.entries())) {
       if (now >= expires) {
         this.uiSessions.delete(token);
+        this.onUiSessionInvalidated?.(token);
       }
     }
   }

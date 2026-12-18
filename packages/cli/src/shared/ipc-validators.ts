@@ -19,14 +19,14 @@ function isObjectRecord(val: unknown): val is Record<string, unknown> {
   return typeof val === 'object' && val !== null && !Array.isArray(val);
 }
 
-function isBoundedString(val: unknown, maxLen: number, allowEmpty = false): val is string {
+function isBoundedString(val: unknown, maxBytes: number, allowEmpty = false): val is string {
   if (typeof val !== 'string') {
     return false;
   }
   if (!allowEmpty && val.trim().length === 0) {
     return false;
   }
-  return val.length <= maxLen;
+  return Buffer.byteLength(val, 'utf8') <= maxBytes;
 }
 
 function isPositiveInt(val: unknown): val is number {
@@ -110,7 +110,7 @@ function parseTelemetryEvent(raw: unknown): ProxyTelemetryEvent | undefined {
         return undefined;
       }
       tools.push({
-        name: item.name,
+        name: item.name.trim(),
         description: typeof item.description === 'string' ? item.description : undefined,
         schemaJson: item.schemaJson,
         estimatedTokens: isNonNegativeNumber(item.estimatedTokens) ? item.estimatedTokens : 0,
@@ -120,7 +120,7 @@ function parseTelemetryEvent(raw: unknown): ProxyTelemetryEvent | undefined {
 
     return {
       type: 'tools_catalog',
-      serverName: raw.serverName,
+      serverName: raw.serverName.trim(),
       tools,
       totalEstimatedTokens: isNonNegativeNumber(raw.totalEstimatedTokens)
         ? raw.totalEstimatedTokens
@@ -152,10 +152,10 @@ function parseTelemetryEvent(raw: unknown): ProxyTelemetryEvent | undefined {
     return {
       type: 'rpc_event',
       direction: raw.direction,
-      serverName: raw.serverName,
+      serverName: raw.serverName.trim(),
       rpcId,
-      method: isBoundedString(raw.method, MAX_ID_LENGTH) ? raw.method : undefined,
-      toolName: isBoundedString(raw.toolName, MAX_ID_LENGTH) ? raw.toolName : undefined,
+      method: isBoundedString(raw.method, MAX_ID_LENGTH) ? raw.method.trim() : undefined,
+      toolName: isBoundedString(raw.toolName, MAX_ID_LENGTH) ? raw.toolName.trim() : undefined,
       latencyMs: isNonNegativeNumber(raw.latencyMs) ? raw.latencyMs : undefined,
       estimatedTokens: isNonNegativeNumber(raw.estimatedTokens) ? raw.estimatedTokens : 0,
       redactionHits: parseRedactionHits(raw.redactionHits),
@@ -183,12 +183,12 @@ function parseApprovalRequest(raw: unknown): ApprovalRequest | undefined {
     return undefined;
   }
   return {
-    requestId: raw.requestId,
-    serverName: raw.serverName,
-    toolName: raw.toolName,
+    requestId: raw.requestId.trim(),
+    serverName: raw.serverName.trim(),
+    toolName: raw.toolName.trim(),
     redactedArguments: raw.redactedArguments,
     reason: raw.reason,
-    ruleId: isBoundedString(raw.ruleId, MAX_ID_LENGTH) ? raw.ruleId : undefined,
+    ruleId: isBoundedString(raw.ruleId, MAX_ID_LENGTH) ? raw.ruleId.trim() : undefined,
     timeoutMs: raw.timeoutMs,
   };
 }

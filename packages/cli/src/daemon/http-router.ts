@@ -51,7 +51,10 @@ export interface DaemonHttpController {
   toggleTools(input: {
     serverName: string;
     updates: Array<{ toolName: string; enabled: boolean }>;
-  }): { policies: PolicyConfig; server?: ServerSummaryRecord };
+    muteUnused?: boolean;
+  }):
+    | { ok: true; policies: PolicyConfig; server?: ServerSummaryRecord }
+    | { ok: false; status: 400 | 409; error: string };
   listPendingApprovals(): PendingApprovalItem[];
   resolveApproval(requestId: string, resolution: ApprovalResolution): boolean;
   killSession(sessionId: string, reason?: string): boolean;
@@ -62,6 +65,7 @@ function setSecurityHeaders(res: ServerResponse): void {
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('X-Frame-Options', 'DENY');
   res.setHeader('Referrer-Policy', 'no-referrer');
+  res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
 }
 
 function sendJson(res: ServerResponse, statusCode: number, body: unknown): void {
@@ -146,6 +150,7 @@ function serveStaticAsset(
   res: ServerResponse,
   uiDistDir: string | undefined,
   pathname: string,
+  boundPort: number,
 ): void {
   if (!uiDistDir || !existsSync(uiDistDir)) {
     sendJson(res, 404, { error: 'Web Studio static bundle not found.' });
@@ -200,7 +205,7 @@ function serveStaticAsset(
     res.setHeader('Cache-Control', 'no-store');
     res.setHeader(
       'Content-Security-Policy',
-      "default-src 'self'; connect-src 'self' ws://127.0.0.1:* ws://localhost:*; style-src 'self' 'unsafe-inline'; img-src 'self' data:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'",
+      `default-src 'self'; script-src 'self'; connect-src 'self' ws://127.0.0.1:${boundPort}; style-src 'self' 'unsafe-inline'; img-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`,
     );
   } else if (servingHashedAsset) {
     res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
@@ -246,7 +251,7 @@ export async function handleDaemonHttpRequest(
       sendJson(res, 405, { error: 'Method not allowed.' });
       return;
     }
-    serveStaticAsset(res, controller.uiDistDir, pathname);
+    serveStaticAsset(res, controller.uiDistDir, pathname, controller.boundPort);
     return;
   }
 
@@ -349,6 +354,10 @@ export async function handleDaemonHttpRequest(
   }
 
   if (method === 'PUT' && pathname === '/api/policies') {
+    if (auth.scope !== 'master') {
+      sendJson(res, 403, { error: 'Master daemon credential required to replace policies.' });
+      return;
+    }
     const parsed = await readJsonBodyOrSendError(req, res);
     if (!parsed.ok) {
       return;
@@ -375,11 +384,16 @@ export async function handleDaemonHttpRequest(
 
     const rec = body as Record<string, unknown>;
     const serverName = typeof rec.serverName === 'string' ? rec.serverName.trim() : '';
-    if (!serverName) {
-      sendJson(res, 400, { error: 'serverName is required.' });
+    if (!serverName || Buffer.byteLength(serverName, 'utf8') > 256) {
+      sendJson(res, 400, { error: 'Valid serverName is required.' });
+      return;
+    }
+    if (serverName === '*') {
+      sendJson(res, 400, { error: 'Wildcard server identifiers are not permitted in tool toggles.' });
       return;
     }
 
+    const muteUnused = rec.muteUnused === true;
     const updates: Array<{ toolName: string; enabled: boolean }> = [];
     if (typeof rec.toolName === 'string' && typeof rec.enabled === 'boolean') {
       const trimmed = rec.toolName.trim();
@@ -406,12 +420,25 @@ export async function handleDaemonHttpRequest(
       }
     }
 
-    if (updates.length === 0) {
-      sendJson(res, 400, { error: 'At least one tool toggle entry is required.' });
+    for (const entry of updates) {
+      if (entry.toolName === '*' || Buffer.byteLength(entry.toolName, 'utf8') > 256) {
+        sendJson(res, 400, {
+          error: 'Wildcard or oversized tool identifiers are not permitted in tool toggles.',
+        });
+        return;
+      }
+    }
+
+    if (!muteUnused && updates.length === 0) {
+      sendJson(res, 400, { error: 'At least one tool toggle entry or muteUnused is required.' });
       return;
     }
 
-    const outcome = controller.toggleTools({ serverName, updates });
+    const outcome = controller.toggleTools({ serverName, updates, muteUnused });
+    if (!outcome.ok) {
+      sendJson(res, outcome.status, { error: outcome.error });
+      return;
+    }
     sendJson(res, 200, {
       ok: true,
       policies: outcome.policies,

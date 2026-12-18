@@ -8,6 +8,27 @@ import type { PendingApprovalItem } from '../shared/ipc-protocol.js';
 import { DEFAULT_APPROVAL_TIMEOUT_MS } from '../shared/version.js';
 
 const DEFAULT_MAX_QUEUE_SIZE = 128;
+const MAX_APPROVAL_ARGS_BYTES = 256 * 1024;
+
+function boundRedactedApprovalArgs(value: unknown): unknown {
+  try {
+    const serialized = JSON.stringify(value);
+    if (typeof serialized !== 'string') {
+      return null;
+    }
+    const byteLength = Buffer.byteLength(serialized, 'utf8');
+    if (byteLength <= MAX_APPROVAL_ARGS_BYTES) {
+      return value;
+    }
+    return {
+      _truncated: true,
+      originalBytes: byteLength,
+      preview: serialized.slice(0, 16_384),
+    };
+  } catch {
+    return { _truncated: true, preview: '[Unserializable approval arguments]' };
+  }
+}
 
 interface ActiveApprovalEntry {
   item: PendingApprovalItem;
@@ -102,7 +123,9 @@ export class DaemonApprovalQueue {
       sessionId: params.sessionId,
       serverName: params.redactor.redactString(params.request.serverName).value,
       toolName: params.redactor.redactString(params.request.toolName).value,
-      redactedArguments: params.redactor.redactValue(params.request.redactedArguments).value,
+      redactedArguments: boundRedactedApprovalArgs(
+        params.redactor.redactValue(params.request.redactedArguments).value,
+      ),
       reason: params.redactor.redactString(params.request.reason).value,
       ruleId: safeRuleId,
       timeoutMs: clampedTimeout,

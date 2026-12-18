@@ -675,6 +675,22 @@ export class SqliteStorage {
     return row ? this.mapServerRow(row) : undefined;
   }
 
+  public getTool(serverName: string, toolName: string): StoredToolCatalogRecord | undefined {
+    const row = this.db
+      .prepare('SELECT * FROM tools_catalog WHERE server_name = ? AND tool_name = ?')
+      .get(serverName, toolName) as Record<string, unknown> | undefined;
+    return row ? this.mapToolRow(row) : undefined;
+  }
+
+  public listUnusedEnabledToolNames(serverName: string): string[] {
+    const rows = this.db
+      .prepare(
+        'SELECT tool_name FROM tools_catalog WHERE server_name = ? AND enabled = 1 AND call_count = 0 ORDER BY tool_name ASC',
+      )
+      .all(serverName) as Array<{ tool_name: string }>;
+    return rows.map((r) => String(r.tool_name));
+  }
+
   public listTools(serverName?: string): StoredToolCatalogRecord[] {
     const rows = serverName
       ? (this.db
@@ -688,7 +704,11 @@ export class SqliteStorage {
           )
           .all() as Array<Record<string, unknown>>);
 
-    return rows.map((row) => ({
+    return rows.map((row) => this.mapToolRow(row));
+  }
+
+  private mapToolRow(row: Record<string, unknown>): StoredToolCatalogRecord {
+    return {
       serverName: String(row.server_name),
       toolName: String(row.tool_name),
       description: row.description === null ? null : String(row.description),
@@ -700,7 +720,7 @@ export class SqliteStorage {
       callCount: Number(row.call_count),
       payloadTokensTotal: Number(row.payload_tokens_total),
       updatedAt: String(row.updated_at),
-    }));
+    };
   }
 
   public listRpcEvents(

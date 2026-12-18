@@ -38,10 +38,12 @@ const ALLOWED_DAEMON_ENV_KEYS = [
   'NODE_EXTRA_CA_CERTS',
 ] as const;
 
-function sleepUnref(ms: number): Promise<void> {
+function sleepDelay(ms: number, unref = false): Promise<void> {
   return new Promise((resolveSleep) => {
     const timer = setTimeout(resolveSleep, ms);
-    timer.unref();
+    if (unref) {
+      timer.unref();
+    }
   });
 }
 
@@ -104,8 +106,10 @@ export interface EnsureDaemonOptions {
   env?: NodeJS.ProcessEnv;
   homeDir?: string;
   port?: number;
+  idleExitMs?: number;
   daemonEntryPath?: string;
   startupTimeoutMs?: number;
+  unrefTimers?: boolean;
 }
 
 export async function ensureDaemonRunning(options: EnsureDaemonOptions = {}): Promise<DaemonMeta> {
@@ -154,6 +158,9 @@ export async function ensureDaemonRunning(options: EnsureDaemonOptions = {}): Pr
               if (options.port !== undefined) {
                 envOverrides.CTX_VISOR_DAEMON_PORT = String(options.port);
               }
+              if (options.idleExitMs !== undefined) {
+                envOverrides.CTX_VISOR_DAEMON_IDLE_EXIT_MS = String(options.idleExitMs);
+              }
 
               const child = spawn(
                 process.execPath,
@@ -191,7 +198,7 @@ export async function ensureDaemonRunning(options: EnsureDaemonOptions = {}): Pr
         }
       }
 
-      await sleepUnref(pollDelayMs);
+      await sleepDelay(pollDelayMs, options.unrefTimers === true);
       pollDelayMs = Math.min(120, Math.round(pollDelayMs * 1.35));
     }
 
@@ -285,7 +292,7 @@ export async function stopRunningDaemon(
     if (!isProcessAlive(meta.pid)) {
       return true;
     }
-    await sleepUnref(25);
+    await sleepDelay(25, false);
   }
 
   if (!shutdownAccepted) {
@@ -303,7 +310,7 @@ export async function stopRunningDaemon(
     if (!isProcessAlive(meta.pid)) {
       return true;
     }
-    await sleepUnref(25);
+    await sleepDelay(25, false);
   }
 
   return !isProcessAlive(meta.pid);

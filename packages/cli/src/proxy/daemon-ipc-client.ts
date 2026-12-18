@@ -21,7 +21,7 @@ const MAX_BUFFERED_BYTES = 4 * 1024 * 1024;
 const INITIAL_BACKOFF_MS = 100;
 const MAX_BACKOFF_MS = 4_000;
 const DEFAULT_APPROVAL_CONNECT_WAIT_MS = 1_800;
-const TOTAL_CLOSE_DEADLINE_MS = 1_000;
+const TOTAL_CLOSE_DEADLINE_MS = 2_500;
 
 interface BufferedTelemetryItem {
   serialized: string;
@@ -345,6 +345,7 @@ export class DaemonIpcClient {
       return await mods.autostart.ensureDaemonRunning({
         env: this.env,
         homeDir: this.homeDir,
+        unrefTimers: true,
       });
     } catch {
       return undefined;

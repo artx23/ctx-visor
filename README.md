@@ -3,7 +3,7 @@
 **Local context firewall, secret redactor, and token profiler for MCP servers.**
 
 > [!NOTE]
-> **Status (`v0.1.0-dev`):** The `stdio` JSON-RPC firewall proxy (`ctx-visor wrap`), `Secret Shield`, `Policy Gate`, `Zombie Reaper`, and the local `127.0.0.1:4820` `node:sqlite` + `o200k_base` telemetry daemon are implemented. The interactive Web Studio UI views and automated agent config patchers are in progress.
+> **Status (`v0.1.0-dev`):** The `stdio` JSON-RPC firewall proxy (`ctx-visor wrap`), `Secret Shield`, `Policy Gate`, `Zombie Reaper`, local `127.0.0.1:4820` `node:sqlite` + `o200k_base` telemetry daemon, dark-mode Web Studio (`ctx-visor ui`), and live demo simulator (`ctx-visor ui --demo`) are implemented. Automated agent config patchers (`init`, `restore`, `status`, `doctor`) are in progress.
 
 `ctx-visor` sits transparently between AI coding agents (**OpenAI Codex**, **Claude Code**, **Cursor**) and upstream Model Context Protocol `stdio` servers without sending telemetry off your machine.
 
@@ -13,6 +13,7 @@
 - **Fail-Closed Policy Gate & 35s Approval Queue:** Evaluates `tools/call` and `resources/read` requests against local `allow | ask | deny` policies, catching destructive SQL, shell mutations, and workspace path escapes.
 - **Process Tree Reaper:** Supervises wrapped MCP server process groups across POSIX and Windows so orphaned child processes do not accumulate after agent disconnects.
 - **Token X-Ray (`o200k_base`) & Live Tool Toggling:** Profiles per-server and per-tool token footprint across `tools/list` schemas and `tools/call` payloads in a local `node:sqlite` WAL ring buffer, pushing `notifications/tools/list_changed` live to active agent sessions.
+- **Dark-Mode Web Studio & Instant Demo (`npx ctx-visor ui --demo`):** Real-time local Web Studio (`React 19` + `Tailwind CSS v4`) with Token X-Ray, 1-click Virtual Tool Toggler, Live JSON-RPC Feed, 35s Human-in-the-Loop Approval Gate modal, Process Health monitor, and an isolated zero-config traffic simulator.
 - **Safe Agent Config Patching *(in progress)*:** Wraps and restores `~/.codex/config.toml`, Claude Code, Cursor, and Claude Desktop MCP entries backed by SHA-256 snapshots.
 
 ## Requirements

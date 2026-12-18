@@ -1,4 +1,6 @@
 import { parseArgs } from 'node:util';
+import { SecretRedactor } from './engines/secret-redactor.js';
+import { formatErrorMessage } from './shared/errors.js';
 import { getVisorPaths, resolveVisorHome } from './shared/paths.js';
 import { CTX_VISOR_VERSION, DEFAULT_DAEMON_HOST, DEFAULT_DAEMON_PORT } from './shared/version.js';
 
@@ -16,11 +18,25 @@ Commands:
   doctor              Verify Node runtime, daemon health, and wrapped agent configs
 
 Options:
+  --demo              Start Web Studio with simulated MCP traffic in an isolated environment
+  --no-open           Print Web Studio URL without launching the system browser
+  --port <port>       Override local daemon port for Web Studio
   -h, --help          Show help message
   -v, --version       Print version
 `;
 
-const PLANNED_COMMANDS = new Set(['init', 'restore', 'ui', 'status', 'doctor']);
+const PLANNED_COMMANDS = new Set(['init', 'restore', 'status', 'doctor']);
+
+export interface CliExecutionOptions {
+  stopSignal?: AbortSignal;
+  onUiReady?: (info: {
+    url: string;
+    port: number;
+    code: string;
+    demo: boolean;
+    demoHomeDir?: string;
+  }) => void;
+}
 
 export async function runCli(
   argv: string[],
@@ -29,17 +45,41 @@ export async function runCli(
     stderr: process.stderr,
   },
   env: NodeJS.ProcessEnv = process.env,
+  execOptions: CliExecutionOptions = {},
 ): Promise<number> {
-  const parsed = parseArgs({
-    args: argv,
-    allowPositionals: true,
-    strict: false,
-    options: {
-      help: { type: 'boolean', short: 'h', default: false },
-      version: { type: 'boolean', short: 'v', default: false },
-      demo: { type: 'boolean', default: false },
-    },
-  });
+  let parsed: ReturnType<
+    typeof parseArgs<{
+      args: string[];
+      allowPositionals: true;
+      strict: true;
+      options: {
+        help: { type: 'boolean'; short: 'h'; default: false };
+        version: { type: 'boolean'; short: 'v'; default: false };
+        demo: { type: 'boolean'; default: false };
+        'no-open': { type: 'boolean'; default: false };
+        port: { type: 'string' };
+      };
+    }>
+  >;
+
+  try {
+    parsed = parseArgs({
+      args: argv,
+      allowPositionals: true,
+      strict: true,
+      options: {
+        help: { type: 'boolean', short: 'h', default: false },
+        version: { type: 'boolean', short: 'v', default: false },
+        demo: { type: 'boolean', default: false },
+        'no-open': { type: 'boolean', default: false },
+        port: { type: 'string' },
+      },
+    });
+  } catch (err: unknown) {
+    const safeErr = new SecretRedactor().redactString(formatErrorMessage(err)).value;
+    io.stderr.write(`[ctx-visor] ${safeErr}\nRun "ctx-visor --help" for usage.\n`);
+    return 2;
+  }
 
   if (parsed.values.version) {
     io.stdout.write(`${CTX_VISOR_VERSION}\n`);
@@ -50,6 +90,51 @@ export async function runCli(
   if (parsed.values.help || !command) {
     io.stdout.write(HELP_TEXT);
     return 0;
+  }
+
+  if (command === 'ui') {
+    if (parsed.positionals.length > 1) {
+      io.stderr.write('[ctx-visor] Unexpected positional argument for "ui".\n');
+      return 2;
+    }
+
+    let portOverride: number | undefined;
+    if (parsed.values.port !== undefined) {
+      const rawPort = parsed.values.port.trim();
+      if (!/^\d+$/.test(rawPort)) {
+        io.stderr.write('[ctx-visor] Invalid --port value (expected integer 0-65535).\n');
+        return 2;
+      }
+      const num = Number(rawPort);
+      if (!Number.isInteger(num) || num < 0 || num > 65_535) {
+        io.stderr.write('[ctx-visor] Invalid --port value (expected integer 0-65535).\n');
+        return 2;
+      }
+      portOverride = num;
+    }
+
+    const shouldOpenBrowser =
+      parsed.values['no-open'] !== true &&
+      env.CI !== 'true' &&
+      env.CTX_VISOR_NO_BROWSER !== '1';
+
+    try {
+      const { runUiStudioCommand } = await import('./daemon/demo-runner.js');
+      return await runUiStudioCommand({
+        demo: parsed.values.demo === true,
+        openBrowser: shouldOpenBrowser,
+        port: portOverride,
+        env,
+        stdout: io.stdout,
+        stderr: io.stderr,
+        stopSignal: execOptions.stopSignal,
+        onReady: execOptions.onUiReady,
+      });
+    } catch (error: unknown) {
+      const safeMsg = new SecretRedactor().redactString(formatErrorMessage(error)).value;
+      io.stderr.write(`[ctx-visor] Failed to start Web Studio: ${safeMsg}\n`);
+      return 1;
+    }
   }
 
   if (!PLANNED_COMMANDS.has(command)) {

@@ -9,6 +9,7 @@ import {
   createFailClosedPolicyConfig,
   isToolDisabled,
   loadPolicyConfig,
+  PolicyDegradedError,
   savePolicyConfigAtomic,
   setToolEnabled,
   updatePolicyConfigAtomic,
@@ -79,6 +80,7 @@ interface ConnectedProxySession {
 interface ConnectedUiClient {
   socket: WebSocket;
   alive: boolean;
+  sessionToken: string;
 }
 
 interface QueuedTelemetryWork {
@@ -181,6 +183,7 @@ export class DaemonServer {
   private redactor: SecretRedactor = new SecretRedactor();
   private policyConfig: PolicyConfig;
   private hadPolicyFileOnDisk = false;
+  private policyDegraded = false;
   private lastValidCustomPatterns: CustomRedactionPattern[] = [];
 
   private httpServer: HttpServer | undefined;
@@ -224,7 +227,11 @@ export class DaemonServer {
     this.allowEphemeralPortFallback = options.port === undefined && !hasExplicitEnvPort;
 
     this.authToken = options.authToken ?? generateDaemonAuthToken();
-    this.authManager = new DaemonAuthManager(this.authToken);
+    this.authManager = new DaemonAuthManager(this.authToken, {
+      onUiSessionInvalidated: (token) => {
+        this.closeUiClientsForSession(token);
+      },
+    });
     this.handoffLockNonce = options.handoffLockNonce ?? this.env.CTX_VISOR_LOCK_NONCE;
     this.uiDistDir = options.uiDistDir ?? resolveDefaultUiDistDir();
     this.ringBufferMaxEvents = options.ringBufferMaxEvents;
@@ -291,6 +298,7 @@ export class DaemonServer {
         env: this.env,
       });
       this.hadPolicyFileOnDisk = loadedPolicies.exists;
+      this.policyDegraded = loadedPolicies.corrupted;
       this.policyConfig = loadedPolicies.config;
       this.lastValidCustomPatterns = [...loadedPolicies.config.customRedactionPatterns];
       this.redactor = new SecretRedactor({
@@ -333,7 +341,9 @@ export class DaemonServer {
       });
 
       this.proxyWss.on('connection', (socket) => this.handleProxyConnection(socket));
-      this.uiWss.on('connection', (socket) => this.handleUiConnection(socket));
+      this.uiWss.on('connection', (socket: WebSocket, sessionToken: string) =>
+        this.handleUiConnection(socket, sessionToken),
+      );
 
       const boundPort = await this.listenWithFallback();
       this.startedAt = new Date().toISOString();
@@ -584,12 +594,13 @@ export class DaemonServer {
         rejectUpgradeSocket(socket, 403, 'Forbidden Origin');
         return;
       }
-      if (!this.authManager.verifyUiWebSocketUpgrade(req)) {
+      const uiAuth = this.authManager.verifyUiWebSocketUpgrade(req);
+      if (!uiAuth.authorized) {
         rejectUpgradeSocket(socket, 401, 'Unauthorized');
         return;
       }
       this.uiWss.handleUpgrade(req, socket, head, (ws) => {
-        this.uiWss!.emit('connection', ws, req);
+        this.uiWss!.emit('connection', ws, uiAuth.token);
       });
       return;
     }
@@ -781,8 +792,8 @@ export class DaemonServer {
     }
   }
 
-  private handleUiConnection(socket: WebSocket): void {
-    const client: ConnectedUiClient = { socket, alive: true };
+  private handleUiConnection(socket: WebSocket, sessionToken: string): void {
+    const client: ConnectedUiClient = { socket, alive: true, sessionToken };
     this.uiClients.add(client);
     this.resetIdleTimer();
 
@@ -926,6 +937,7 @@ export class DaemonServer {
         type: 'rpc_event_recorded',
         event: storedEvent,
         server: this.storage.getServer(event.serverName),
+        tool: event.toolName ? this.storage.getTool(event.serverName, event.toolName) : undefined,
         stats: this.storage.getGlobalStats(this.approvalQueue?.size ?? 0),
       });
     }
@@ -977,6 +989,7 @@ export class DaemonServer {
     });
 
     if (!loaded.exists && this.hadPolicyFileOnDisk) {
+      this.policyDegraded = true;
       const reason = 'policies.json was removed while daemon is active; requiring manual approval.';
       const failClosed = createFailClosedPolicyConfig(reason, this.policyConfig);
       this.applyAndBroadcastPolicyUpdate(failClosed, { preserveCustomPatternsOnEmpty: true });
@@ -988,12 +1001,27 @@ export class DaemonServer {
     }
 
     if (loaded.corrupted) {
+      this.policyDegraded = true;
       this.applyAndBroadcastPolicyUpdate(loaded.config, { preserveCustomPatternsOnEmpty: true });
       return;
     }
 
+    this.policyDegraded = false;
     if (JSON.stringify(loaded.config) !== JSON.stringify(this.policyConfig)) {
       this.applyAndBroadcastPolicyUpdate(loaded.config);
+    }
+  }
+
+  private closeUiClientsForSession(sessionToken: string): void {
+    for (const client of Array.from(this.uiClients)) {
+      if (client.sessionToken === sessionToken) {
+        this.uiClients.delete(client);
+        try {
+          client.socket.close(1008, 'Session expired');
+        } catch {
+          client.socket.terminate();
+        }
+      }
     }
   }
 
@@ -1002,16 +1030,33 @@ export class DaemonServer {
       return;
     }
     const serialized = JSON.stringify(msg);
-    for (const client of this.uiClients) {
-      if (
-        client.socket.readyState === WebSocket.OPEN &&
-        client.socket.bufferedAmount <= MAX_UI_BUFFERED_BYTES
-      ) {
+    for (const client of Array.from(this.uiClients)) {
+      if (client.socket.readyState !== WebSocket.OPEN) {
+        continue;
+      }
+      if (!this.authManager.isUiSessionActive(client.sessionToken)) {
+        this.uiClients.delete(client);
         try {
-          client.socket.send(serialized);
+          client.socket.close(1008, 'Session expired');
         } catch {
-          // Ignore send failure on closing client.
+          client.socket.terminate();
         }
+        continue;
+      }
+      if (client.socket.bufferedAmount > MAX_UI_BUFFERED_BYTES) {
+        // Disconnect congested UI sockets so the client reconnects and resynchronizes from a fresh snapshot.
+        this.uiClients.delete(client);
+        try {
+          client.socket.close(1013, 'Backpressure resync');
+        } catch {
+          client.socket.terminate();
+        }
+        continue;
+      }
+      try {
+        client.socket.send(serialized);
+      } catch {
+        // Ignore send failure on closing client.
       }
     }
   }
@@ -1040,29 +1085,68 @@ export class DaemonServer {
           env: this.env,
         });
         this.hadPolicyFileOnDisk = true;
+        this.policyDegraded = false;
         this.applyAndBroadcastPolicyUpdate(saved);
         return { ok: true, policies: saved };
       },
-      toggleTools: ({ serverName, updates }) => {
-        const nextPolicies = updatePolicyConfigAtomic(
-          (current) => {
-            let acc = current;
-            for (const item of updates) {
-              acc = setToolEnabled(acc, serverName, item.toolName, item.enabled);
-            }
-            return acc;
-          },
-          {
-            policiesFile: this.paths.policiesFile,
-            env: this.env,
-          },
-        );
-        this.hadPolicyFileOnDisk = true;
-        this.applyAndBroadcastPolicyUpdate(nextPolicies);
-        return {
-          policies: nextPolicies,
-          server: this.storage?.getServer(serverName),
-        };
+      toggleTools: ({ serverName, updates, muteUnused }) => {
+        if (this.policyDegraded) {
+          return {
+            ok: false,
+            status: 409,
+            error:
+              'Cannot toggle tools while policies.json is missing or corrupted. Restore policies.json first.',
+          };
+        }
+
+        const effectiveUpdates = [...updates];
+        if (muteUnused && this.storage && !this.storageClosed) {
+          const unusedNames = this.storage
+            .listUnusedEnabledToolNames(serverName)
+            .filter((name) => name !== '*');
+          for (const toolName of unusedNames) {
+            effectiveUpdates.push({ toolName, enabled: false });
+          }
+        }
+
+        if (effectiveUpdates.length === 0) {
+          return {
+            ok: true,
+            policies: this.policyConfig,
+            server: this.storage?.getServer(serverName),
+          };
+        }
+
+        try {
+          const nextPolicies = updatePolicyConfigAtomic(
+            (current) => {
+              let acc = current;
+              for (const item of effectiveUpdates) {
+                acc = setToolEnabled(acc, serverName, item.toolName, item.enabled);
+              }
+              return acc;
+            },
+            {
+              policiesFile: this.paths.policiesFile,
+              env: this.env,
+              requireExistingValidFile: this.hadPolicyFileOnDisk,
+            },
+          );
+          this.hadPolicyFileOnDisk = true;
+          this.policyDegraded = false;
+          this.applyAndBroadcastPolicyUpdate(nextPolicies);
+          return {
+            ok: true,
+            policies: nextPolicies,
+            server: this.storage?.getServer(serverName),
+          };
+        } catch (err: unknown) {
+          if (err instanceof PolicyDegradedError) {
+            this.policyDegraded = true;
+            return { ok: false, status: 409, error: err.message };
+          }
+          throw err;
+        }
       },
       listPendingApprovals: () => this.approvalQueue?.listPending() ?? [],
       resolveApproval: (requestId: string, resolution: ApprovalResolution) =>
@@ -1137,7 +1221,16 @@ export class DaemonServer {
         client.alive = false;
         client.socket.ping();
       }
-      for (const client of this.uiClients) {
+      for (const client of Array.from(this.uiClients)) {
+        if (!this.authManager.isUiSessionActive(client.sessionToken)) {
+          this.uiClients.delete(client);
+          try {
+            client.socket.close(1008, 'Session expired');
+          } catch {
+            client.socket.terminate();
+          }
+          continue;
+        }
         if (!client.alive) {
           client.socket.terminate();
           continue;

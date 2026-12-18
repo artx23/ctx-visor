@@ -191,6 +191,7 @@ export type DaemonToUiMessage =
       event: StoredRpcEventRecord;
       stats: GlobalTelemetryStats;
       server?: ServerSummaryRecord;
+      tool?: StoredToolCatalogRecord;
     }
   | {
       type: 'tools_updated';

@@ -468,11 +468,13 @@ export class DaemonServer {
     clearTimeout(forceTerminateTimer);
 
     // Drain accepted telemetry before closing SQLite so in-flight events are not discarded.
-    if (this.telemetryWorkerPromise) {
+    const drainDeadline = Date.now() + TELEMETRY_DRAIN_DEADLINE_MS;
+    while (this.telemetryWorkerPromise && Date.now() < drainDeadline) {
+      const remainingMs = Math.max(1, drainDeadline - Date.now());
       await Promise.race([
         this.telemetryWorkerPromise,
         new Promise<void>((resolveDrain) => {
-          const timer = setTimeout(resolveDrain, TELEMETRY_DRAIN_DEADLINE_MS);
+          const timer = setTimeout(resolveDrain, remainingMs);
           timer.unref();
         }),
       ]);
@@ -845,12 +847,22 @@ export class DaemonServer {
 
     this.telemetryQueue.push({ sessionId, event, approxBytes: itemBytes });
     this.queuedTelemetryBytes += itemBytes;
+    this.scheduleTelemetryDrain();
+  }
 
-    if (!this.telemetryWorkerPromise) {
-      this.telemetryWorkerPromise = this.drainTelemetryQueue().finally(() => {
-        this.telemetryWorkerPromise = undefined;
-      });
+  private scheduleTelemetryDrain(): void {
+    if (this.telemetryWorkerPromise || this.storageClosed || this.telemetryQueue.length === 0) {
+      return;
     }
+
+    this.telemetryWorkerPromise = Promise.resolve()
+      .then(() => this.drainTelemetryQueue())
+      .finally(() => {
+        this.telemetryWorkerPromise = undefined;
+        if (this.telemetryQueue.length > 0 && !this.storageClosed) {
+          this.scheduleTelemetryDrain();
+        }
+      });
   }
 
   private async drainTelemetryQueue(): Promise<void> {

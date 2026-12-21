@@ -30,10 +30,11 @@ const FORBIDDEN_UI_KIT_PATTERNS: ReadonlyArray<{ label: string; pattern: RegExp 
   { label: 'approvalId domain field', pattern: /\bapprovalId\b/ },
 ];
 
-function collectStaticImportGraph(entryFile: string): string[] {
+function collectForegroundImportGraph(entryFile: string): string[] {
   const visited = new Set<string>();
   const queue = [resolve(entryFile)];
   const staticImportRe = /(?:import|export)\s+(?:[^'"]*?\s+from\s+)?['"](\.[^'"]+\.js)['"]/g;
+  const dynamicImportRe = /import\(\s*['"](\.[^'"]+\.js)['"]\s*\)/g;
 
   while (queue.length > 0) {
     const current = queue.shift()!;
@@ -42,9 +43,12 @@ function collectStaticImportGraph(entryFile: string): string[] {
     }
     visited.add(current);
     const source = readFileSync(current, 'utf8');
-    for (const match of source.matchAll(staticImportRe)) {
-      const rel = match[1];
-      if (rel) {
+    for (const re of [staticImportRe, dynamicImportRe]) {
+      for (const match of source.matchAll(re)) {
+        const rel = match[1];
+        if (!rel || rel.includes('daemon-entry')) {
+          continue;
+        }
         queue.push(resolve(dirname(current), rel));
       }
     }
@@ -92,24 +96,34 @@ describe('hex-wave-ai portable UI kit & CLI foreground isolation', () => {
     }
   });
 
-  it('keeps node:sqlite and gpt-tokenizer completely out of foreground cli.js and demo-runner chunks', () => {
+  it('keeps node:sqlite and gpt-tokenizer completely out of foreground cli.js and lazy command chunks', () => {
     const cliEntry = join(cliDistDir, 'cli.js');
     expect(existsSync(cliEntry)).toBe(true);
 
-    const demoRunnerChunk = readdirSync(cliDistDir).find(
-      (f) => f.startsWith('demo-runner-') && f.endsWith('.js'),
+    const distFiles = readdirSync(cliDistDir);
+    const lazyForegroundChunks = distFiles.filter(
+      (f) =>
+        f.endsWith('.js') &&
+        (f.startsWith('demo-runner-') ||
+          f.startsWith('init-restore-') ||
+          f.startsWith('status-doctor-')),
     );
-    expect(demoRunnerChunk).toBeDefined();
+    expect(lazyForegroundChunks.length).toBeGreaterThanOrEqual(3);
 
-    const foregroundFiles = new Set([
-      ...collectStaticImportGraph(cliEntry),
-      ...collectStaticImportGraph(join(cliDistDir, demoRunnerChunk!)),
-    ]);
+    const foregroundFiles = new Set(collectForegroundImportGraph(cliEntry));
+    for (const chunk of lazyForegroundChunks) {
+      for (const dep of collectForegroundImportGraph(join(cliDistDir, chunk))) {
+        foregroundFiles.add(dep);
+      }
+    }
+
+    const sqliteImportRe = /(?:from|import|require)\s*\(?\s*['"]node:sqlite['"]/;
+    const tokenizerImportRe = /(?:from|import|require)\s*\(?\s*['"]gpt-tokenizer(?:\/[^'"]*)?['"]/;
 
     for (const file of foregroundFiles) {
       const content = readFileSync(file, 'utf8');
-      expect(content, `${file} must not import node:sqlite`).not.toContain('node:sqlite');
-      expect(content, `${file} must not import gpt-tokenizer`).not.toContain('gpt-tokenizer');
+      expect(sqliteImportRe.test(content), `${file} must not import node:sqlite`).toBe(false);
+      expect(tokenizerImportRe.test(content), `${file} must not import gpt-tokenizer`).toBe(false);
     }
   });
 

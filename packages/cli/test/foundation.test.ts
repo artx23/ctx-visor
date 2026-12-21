@@ -115,13 +115,13 @@ describe('CLI packaging & fast-path bundle invariants', () => {
     expect(mixedCaseResolved.args[0]).toContain('npx-cli.js');
   });
 
-  it('returns non-zero for not-yet-implemented top-level commands using isolated env', async () => {
+  it('returns non-zero for unknown top-level commands using isolated env', async () => {
     const tempHome = createIsolatedHome();
     let stdout = '';
     let stderr = '';
 
     const exitCode = await runCli(
-      ['status'],
+      ['nonexistent-command'],
       {
         stdout: {
           write(chunk: string | Uint8Array) {
@@ -141,7 +141,7 @@ describe('CLI packaging & fast-path bundle invariants', () => {
 
     expect(exitCode).toBe(1);
     expect(stdout).toBe('');
-    expect(stderr).toContain(resolve(tempHome));
+    expect(stderr).toContain('Unknown command "nonexistent-command"');
   });
 
   it('parses wrap arguments strictly and rejects malformed options', () => {

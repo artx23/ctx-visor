@@ -3,6 +3,7 @@ import { SecretRedactor } from './engines/secret-redactor.js';
 import { DaemonIpcClient } from './proxy/daemon-ipc-client.js';
 import { StdioProxySession } from './proxy/stdio-proxy.js';
 import { formatErrorMessage } from './shared/errors.js';
+import { isValidWrapCommand, isValidWrapServerName } from './shared/wrap-validation.js';
 
 export interface ParsedWrapArgs {
   serverName: string;
@@ -14,7 +15,7 @@ const WRAP_USAGE = 'Usage: ctx-visor wrap [--server <name>] -- <command> [args..
 
 function normalizeServerName(raw: string | undefined): string {
   const trimmed = raw?.trim() ?? '';
-  if (!trimmed || trimmed.startsWith('-')) {
+  if (!isValidWrapServerName(trimmed)) {
     throw new Error(`Invalid --server name. ${WRAP_USAGE}`);
   }
   return trimmed;
@@ -43,14 +44,14 @@ export function parseWrapArgs(argv: string[]): ParsedWrapArgs {
     }
   }
 
-  const command = targetSlice[0]?.trim();
-  if (!command) {
+  const command = targetSlice[0] ?? '';
+  if (!isValidWrapCommand(command)) {
     throw new Error(WRAP_USAGE);
   }
 
   return {
     serverName,
-    command,
+    command: command.trim(),
     commandArgs: targetSlice.slice(1),
   };
 }

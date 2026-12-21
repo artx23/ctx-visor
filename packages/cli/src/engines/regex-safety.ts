@@ -195,7 +195,7 @@ export function compileSafeUserRegex(
       return { error: 'Pattern matches empty string.' };
     }
     return { regex: new RegExp(pattern, flags) };
-  } catch (error: unknown) {
-    return { error: formatErrorMessage(error) };
+  } catch {
+    return { error: 'Invalid regular expression syntax.' };
   }
 }

@@ -195,15 +195,20 @@ describe('CLI init, restore, status, and doctor E2E', () => {
 
     const shimVersionRun =
       process.platform === 'win32'
-        ? spawnSync('cmd.exe', ['/d', '/s', '/c', `"${paths.shimExecutable}" --version`], {
-            encoding: 'utf8',
-            env,
-          })
+        ? spawnSync(
+            env.ComSpec ?? env.COMSPEC ?? 'cmd.exe',
+            ['/d', '/s', '/c', `""${paths.shimExecutable}" --version"`],
+            {
+              encoding: 'utf8',
+              env,
+              windowsVerbatimArguments: true,
+            },
+          )
         : spawnSync(paths.shimExecutable, ['--version'], {
             encoding: 'utf8',
             env,
           });
-    expect(shimVersionRun.status).toBe(0);
+    expect(shimVersionRun.status, shimVersionRun.stderr).toBe(0);
     expect(shimVersionRun.stdout.trim()).toBe(CTX_VISOR_VERSION);
 
     const secondInitCap = createIoCapture();

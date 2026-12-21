@@ -3,6 +3,7 @@ export interface SwitchProps {
   onCheckedChange: (nextChecked: boolean) => void;
   label: string;
   showLabel?: boolean;
+  visibleLabel?: string;
   disabled?: boolean;
   className?: string;
 }
@@ -12,22 +13,25 @@ export function Switch({
   onCheckedChange,
   label,
   showLabel = false,
+  visibleLabel,
   disabled = false,
   className = '',
 }: SwitchProps) {
+  const displayLabel = visibleLabel ?? label;
+
   return (
     <button
       type="button"
       role="switch"
       aria-checked={checked}
-      aria-label={showLabel ? undefined : label}
+      aria-label={!showLabel || visibleLabel ? label : undefined}
       aria-disabled={disabled || undefined}
       onClick={() => {
         if (!disabled) {
           onCheckedChange(!checked);
         }
       }}
-      className={`group inline-flex min-h-6 min-w-10 items-center gap-2 rounded-full focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-visor-accent ${
+      className={`group inline-flex min-h-6 min-w-10 shrink-0 items-center gap-2 rounded-full focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-visor-accent ${
         disabled ? 'cursor-not-allowed opacity-45' : 'cursor-pointer'
       } ${className}`.trim()}
     >
@@ -47,7 +51,9 @@ export function Switch({
           }`}
         />
       </span>
-      {showLabel && <span className="font-mono text-xs text-visor-fg">{label}</span>}
+      {showLabel && (
+        <span className="whitespace-nowrap font-mono text-xs text-visor-fg">{displayLabel}</span>
+      )}
     </button>
   );
 }

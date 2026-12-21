@@ -19,7 +19,7 @@ export function SplitPane({
 
   return (
     <div
-      className={`grid grid-cols-1 items-start gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(340px,440px)] ${className}`.trim()}
+      className={`grid grid-cols-1 items-start gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(340px,400px)] ${className}`.trim()}
     >
       <div className="min-w-0">{primary}</div>
       <aside aria-label={secondaryLabel} className="min-w-0 lg:sticky lg:top-4">

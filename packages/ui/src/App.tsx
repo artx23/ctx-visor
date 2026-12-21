@@ -137,7 +137,7 @@ export function App() {
           Skip to main content
         </a>
 
-        <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-3">
+        <div className="mx-auto flex max-w-[1440px] flex-wrap items-center justify-between gap-3">
           <div className="flex flex-wrap items-center gap-2.5">
             <span className="font-mono text-sm font-semibold tracking-tight text-visor-fg">
               ctx-visor
@@ -167,7 +167,7 @@ export function App() {
         </div>
       </header>
 
-      <main className="mx-auto max-w-7xl px-4 py-5 sm:px-6">
+      <main className="mx-auto max-w-[1440px] px-4 py-5 sm:px-6">
         <h1 id="studio-main-heading" tabIndex={-1} className="visually-hidden">
           ctx-visor Local Context Firewall and Token X-Ray Studio
         </h1>

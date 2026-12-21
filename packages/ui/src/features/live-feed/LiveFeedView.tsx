@@ -160,10 +160,18 @@ export function LiveFeedView({
         aria-labelledby={captionId}
         className="max-h-[580px] overflow-auto rounded-lg border border-visor-border bg-visor-surface"
       >
-        <table className="min-w-[680px] w-full border-separate border-spacing-0 text-left">
+        <table className="w-full min-w-[640px] table-fixed border-separate border-spacing-0 text-left">
           <caption id={captionId} className="visually-hidden">
             Live JSON-RPC telemetry events across wrapped MCP servers
           </caption>
+          <colgroup>
+            <col className="w-[78px]" />
+            <col className="w-[104px]" />
+            <col />
+            <col className="w-[66px]" />
+            <col className="w-[74px]" />
+            <col className="w-[108px]" />
+          </colgroup>
           <thead className="sticky top-0 z-10">
             <tr>
               <th scope="col" className={TH_BASE_CLASS}>
@@ -224,11 +232,11 @@ export function LiveFeedView({
                       type="button"
                       aria-pressed={isSelected}
                       onClick={() => setSelectedEventId(evt.id)}
-                      className="flex w-full cursor-pointer items-center gap-2 text-left focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-visor-accent"
+                      className="flex w-full min-w-0 cursor-pointer items-center gap-1.5 text-left focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-visor-accent"
                     >
-                      <span className="text-visor-muted">{safeServer}</span>
-                      <span className="text-visor-subtle">/</span>
-                      <span className="truncate">{safeCallLabel}</span>
+                      <span className="shrink-0 text-visor-muted">{safeServer}</span>
+                      <span className="shrink-0 text-visor-subtle">/</span>
+                      <span className="min-w-0 truncate">{safeCallLabel}</span>
                     </button>
                   </th>
                   <td className="border-b border-visor-border/60 px-3 py-2 text-right font-mono text-xs text-visor-fg tabular-nums whitespace-nowrap">

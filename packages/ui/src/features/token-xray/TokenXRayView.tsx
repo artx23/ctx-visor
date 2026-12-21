@@ -350,10 +350,18 @@ export function TokenXRayView({
         aria-labelledby={captionId}
         className="max-h-[560px] overflow-auto rounded-lg border border-visor-border bg-visor-surface"
       >
-        <table className="min-w-[680px] w-full border-separate border-spacing-0 text-left">
+        <table className="w-full min-w-[640px] table-fixed border-separate border-spacing-0 text-left">
           <caption id={captionId} className="visually-hidden">
             MCP tools o200k_base context footprint and live toggle controls
           </caption>
+          <colgroup>
+            <col />
+            <col className="w-[96px]" />
+            <col className="w-[126px]" />
+            <col className="w-[84px]" />
+            <col className="w-[68px]" />
+            <col className="w-[64px]" />
+          </colgroup>
           <thead className="sticky top-0 z-10">
             <tr>
               {renderSortHeader('toolName', 'Tool')}
@@ -400,22 +408,24 @@ export function TokenXRayView({
                       type="button"
                       aria-pressed={isSelected}
                       onClick={() => setSelectedToolKey(key)}
-                      className="w-full cursor-pointer text-left focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-visor-accent"
+                      className="block w-full min-w-0 cursor-pointer text-left focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-visor-accent"
                     >
-                      <span className="flex items-center gap-2">
-                        <span className={!tool.enabled ? 'line-through text-visor-muted' : ''}>
+                      <span className="flex min-w-0 items-center gap-2">
+                        <span
+                          className={`truncate ${!tool.enabled ? 'line-through text-visor-muted' : ''}`}
+                        >
                           {safeToolName}
                         </span>
                         {!tool.enabled && <Badge tone="ok">SAVED</Badge>}
                       </span>
                       {tool.description && (
-                        <span className="mt-0.5 block max-w-md truncate font-sans text-[11px] font-normal text-visor-muted">
+                        <span className="mt-0.5 block truncate font-sans text-[11px] font-normal text-visor-muted">
                           {escapeVisualSpoofingText(tool.description)}
                         </span>
                       )}
                     </button>
                   </th>
-                  <td className="border-b border-visor-border/60 px-3 py-2.5 font-mono text-xs text-visor-muted">
+                  <td className="truncate border-b border-visor-border/60 px-3 py-2.5 font-mono text-xs text-visor-muted">
                     {safeServerName}
                   </td>
                   <td className="border-b border-visor-border/60 px-3 py-2.5 text-right font-mono text-xs tabular-nums">
@@ -488,6 +498,7 @@ export function TokenXRayView({
           disabled={selectedIsBusy}
           onCheckedChange={(next) => void handleSingleToggle(selectedTool, next)}
           label={`Enable ${escapeVisualSpoofingText(selectedTool.toolName)}`}
+          visibleLabel={selectedTool.enabled ? 'Enabled' : 'Muted'}
           showLabel
         />
       </div>

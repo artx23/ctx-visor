@@ -28,10 +28,10 @@
 4. **Zero Plaintext Secret Persistence (`node:sqlite` WAL):**
    - Events sent to `~/.ctx-visor/state.db` are redacted in `wrap` prior to IPC transmission and scrubbed a second time inside the daemon storage layer before insertion; `redaction_hits` records only rule identifiers and counts.
 
-### Planned `v0.1.0` Config Discovery Controls
+### Active in Config Discovery & CLI Automation
 
-5. **Atomic Configuration Backups:**
-   - Before modifying agent config files (`~/.codex/config.toml`, Claude Code, Cursor, Claude Desktop), `ctx-visor init` writes full backups and SHA-256 digests under `~/.ctx-visor/backups/<timestamp>/` and updates targets via atomic rename.
+5. **Atomic Configuration Backups & Path Containment:**
+   - Before modifying agent config files (`~/.codex/config.toml`, Claude Code, Cursor, Claude Desktop), `ctx-visor init` verifies live file hashes, writes `0600` backups and SHA-256 digests under `~/.ctx-visor/backups/<timestamp>/`, updates targets via atomic `fsync` + rename, and commits `manifest.json` last. Project-scoped config symlinks resolving outside the workspace are rejected.
 
 ## Reporting a Vulnerability
 

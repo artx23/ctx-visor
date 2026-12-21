@@ -11,6 +11,7 @@ const entryArtifacts = [
   resolve(distDir, 'bin.js'),
   resolve(distDir, 'cli.js'),
   resolve(distDir, 'wrap-entry.js'),
+  resolve(distDir, 'daemon-entry.js'),
 ];
 
 for (const entry of entryArtifacts) {

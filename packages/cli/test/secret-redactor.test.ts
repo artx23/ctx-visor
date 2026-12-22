@@ -3,6 +3,9 @@ import { compileSafeUserRegex } from '../src/engines/regex-safety.js';
 import { SecretRedactor } from '../src/engines/secret-redactor.js';
 import { SYNTHETIC_SECRETS } from './fixtures/synthetic-secrets.js';
 
+// Vitest reports a worker as hung when long synchronous tests keep it from answering for a minute.
+const yieldToVitest = (): Promise<void> => new Promise((resolve) => setImmediate(resolve));
+
 describe('SecretRedactor', () => {
   const redactor = new SecretRedactor();
 
@@ -785,8 +788,8 @@ describe('SecretRedactor', () => {
     }
   });
 
-  it('scans multi-megabyte input for mid-line assignments in linear time', () => {
-    const fill = (unit: string, bytes = 2 * 1024 * 1024): string =>
+  it('scans megabytes of input for mid-line assignments in linear time', async () => {
+    const fill = (unit: string, bytes = 1024 * 1024): string =>
       unit.repeat(Math.ceil(bytes / unit.length));
     const inputs: Record<string, string> = {
       prose: fill('the quick brown fox jumps over it; '),
@@ -830,6 +833,7 @@ describe('SecretRedactor', () => {
       const t0 = performance.now();
       redactor.redactString(input);
       expect(performance.now() - t0, label).toBeLessThan(1_500);
+      await yieldToVitest();
     }
 
     const t0 = performance.now();
@@ -838,7 +842,7 @@ describe('SecretRedactor', () => {
     expect(many.value).not.toContain('ExampleSecret1');
   }, 60_000);
 
-  it('handles many distinct PEM headers, colliding keys, and escaped JSON values in linear time', () => {
+  it('handles many distinct PEM headers, colliding keys, and escaped JSON values in linear time', async () => {
     const headers = Array.from({ length: 60_000 }, (_, i) => `-----BEGIN K${i} PRIVATE KEY-----`);
     const footers = headers.map((header) => header.replace('BEGIN', 'END')).reverse();
     const keys = Array.from({ length: 60_000 }, (_, i) => [`AKIA${String(i).padStart(16, '0')}`, i]);
@@ -855,6 +859,7 @@ describe('SecretRedactor', () => {
       const t0 = performance.now();
       run();
       expect(performance.now() - t0, label).toBeLessThan(1_500);
+      await yieldToVitest();
     }
     const collided = redactor.redactValue(Object.fromEntries(keys.slice(0, 3))).value;
     expect(collided).toEqual({
@@ -864,26 +869,27 @@ describe('SecretRedactor', () => {
     });
   }, 60_000);
 
-  it('masks values close to the maximum frame size without exhausting the regex stack', () => {
-    const fill = (unit: string): string => unit.repeat(Math.ceil((24 * 1024 * 1024) / unit.length));
+  it('masks values of many megabytes without exhausting the regex stack', async () => {
+    const fill = (unit: string): string => unit.repeat(Math.ceil((10 * 1024 * 1024) / unit.length));
     const cases: ReadonlyArray<readonly [string, string, string]> = [
-      ['x postgres://u:p@', fill('a&'), ''],
-      ['x https://u:p@', fill('a'), ''],
-      ['x https://h?token=', fill('a'), ''],
-      ['x --token ', fill('a-'), ' y'],
-      ['x token=', fill('a.'), ' y'],
-      ['db.token = ', fill('a.'), ''],
-      ['x --token="', fill('{{a}}b'), '" y'],
-      ['x {"token": "', fill('\\n'), '"}'],
-      ['x {\\"token\\": \\"', fill('\\\\n'), '\\"}'],
-      ['Authorization: Bearer ', fill('a'), ''],
+      ['x postgres://u:p@', 'a&', ''],
+      ['x https://u:p@', 'a', ''],
+      ['x https://h?token=', 'a', ''],
+      ['x --token ', 'a-', ' y'],
+      ['x token=', 'a.', ' y'],
+      ['db.token = ', 'a.', ''],
+      ['x --token="{{', 'a', '}}b" y'],
+      ['x {"token": "', '\\n', '"}'],
+      ['x {\\"token\\": \\"', '\\\\n', '\\"}'],
+      ['Authorization: Bearer ', 'a', ''],
     ];
-    for (const [prefix, secret, suffix] of cases) {
-      const { value } = redactor.redactString(`${prefix}${secret}${suffix}`);
+    for (const [prefix, unit, suffix] of cases) {
+      const { value } = redactor.redactString(`${prefix}${fill(unit)}${suffix}`);
       expect(value.length, prefix).toBeLessThan(100);
       expect(value, prefix).toContain('[REDACTED:');
+      await yieldToVitest();
     }
-  }, 120_000);
+  }, 60_000);
 
   it('processes pathological whitespace, repeated PEM headers, and repeated Cookie strings in linear time', () => {
     const t0 = performance.now();

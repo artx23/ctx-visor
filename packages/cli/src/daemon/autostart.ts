@@ -1,6 +1,7 @@
 import { spawn } from 'node:child_process';
 import { existsSync, mkdirSync, unlinkSync } from 'node:fs';
 import { request as httpRequest } from 'node:http';
+import type { Socket } from 'node:net';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { getVisorPaths, resolveVisorHome } from '../shared/paths.js';
@@ -112,6 +113,8 @@ export interface EnsureDaemonOptions {
   homeDir?: string;
   port?: number;
   idleExitMs?: number;
+  /** Stop the spawned daemon as soon as this process is gone, even if it was killed. */
+  exitWithOwner?: boolean;
   daemonEntryPath?: string;
   startupTimeoutMs?: number;
   unrefTimers?: boolean;
@@ -164,6 +167,9 @@ export async function ensureDaemonRunning(options: EnsureDaemonOptions = {}): Pr
               if (options.idleExitMs !== undefined) {
                 envOverrides.CTX_VISOR_DAEMON_IDLE_EXIT_MS = String(options.idleExitMs);
               }
+              if (options.exitWithOwner) {
+                envOverrides.CTX_VISOR_DAEMON_EXIT_WITH_OWNER = '1';
+              }
 
               const child = spawn(
                 process.execPath,
@@ -171,7 +177,9 @@ export async function ensureDaemonRunning(options: EnsureDaemonOptions = {}): Pr
                 {
                   cwd: homeDir,
                   env: buildSanitizedDaemonEnv(env, envOverrides),
-                  stdio: 'ignore',
+                  // Nothing is written to this pipe. The OS closes it when this process ends,
+                  // however it ends, and that tells the daemon to stop.
+                  stdio: [options.exitWithOwner ? 'pipe' : 'ignore', 'ignore', 'ignore'],
                   detached: true,
                   windowsHide: true,
                 },
@@ -192,6 +200,7 @@ export async function ensureDaemonRunning(options: EnsureDaemonOptions = {}): Pr
               });
 
               child.unref();
+              (child.stdin as Socket | null)?.unref();
             } catch (spawnErr) {
               releaseDaemonLockIfOwned(paths.daemonLockFile, ownedSpawnerNonce);
               ownedSpawnerNonce = undefined;

@@ -434,6 +434,7 @@ export async function runUiStudioCommand(options: RunUiCommandOptions): Promise<
       env: demoEnv,
       port: options.port ?? 0,
       idleExitMs: 0,
+      exitWithOwner: true,
       unrefTimers: false,
     });
 

@@ -8,11 +8,12 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { WebSocket } from 'ws';
 import { runCli } from '../src/cli.js';
 import { stopRunningDaemon } from '../src/daemon/autostart.js';
-import { readDaemonMeta } from '../src/daemon/lock-manager.js';
+import { probeDaemonHealth, readDaemonMeta } from '../src/daemon/lock-manager.js';
 import { WS_AUTH_PROTOCOL_PREFIX, WS_PROTOCOL_V1 } from '../src/daemon/security.js';
 import { savePolicyConfigAtomic } from '../src/engines/policy-store.js';
 import type { DaemonToUiMessage, StudioSnapshot } from '../src/shared/ipc-protocol.js';
 import { getVisorPaths } from '../src/shared/paths.js';
+import { isProcessAlive } from '../src/shared/process-utils.js';
 
 const testDir = dirname(fileURLToPath(import.meta.url));
 const distBin = resolve(testDir, '..', 'dist', 'bin.js');
@@ -527,5 +528,54 @@ describe('ctx-visor ui and --demo live E2E', () => {
     expect(demoExitCode).toBe(0);
     expect(readdirSync(callerHomeDir)).toEqual([]);
     expect(existsSync(capturedDemoDir!)).toBe(false);
+  });
+
+  it('stops the demo daemon when the CLI that started it is killed without any cleanup', async () => {
+    const homeDir = makeTempHome();
+    // The demo creates its own home in the temp directory, so give it a private one to look in.
+    const demoTmpDir = makeTempHome();
+
+    const cli = spawn(process.execPath, [distBin, 'ui', '--demo', '--no-open', '--port', '0'], {
+      env: {
+        ...process.env,
+        CTX_VISOR_HOME: homeDir,
+        TMPDIR: demoTmpDir,
+        TEMP: demoTmpDir,
+        TMP: demoTmpDir,
+        CI: 'true',
+      },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    const cliExited = new Promise<void>((resolveExit) => cli.once('exit', () => resolveExit()));
+    let stdout = '';
+    let stderr = '';
+    cli.stdout.on('data', (c: Buffer) => {
+      stdout += c.toString('utf8');
+    });
+    cli.stderr.on('data', (c: Buffer) => {
+      stderr += c.toString('utf8');
+    });
+
+    let daemonPid: number | undefined;
+    try {
+      await waitUntil(() => stdout.includes('demo mode') || cli.exitCode !== null, 10_000);
+      expect(stderr).toBe('');
+
+      const demoDirName = readdirSync(demoTmpDir).find((n) => n.startsWith('ctx-visor-demo-'))!;
+      const meta = readDaemonMeta(getVisorPaths(join(demoTmpDir, demoDirName)).daemonMetaFile)!;
+      daemonPid = meta.pid;
+      expect(daemonPid).not.toBe(cli.pid);
+      expect(await probeDaemonHealth(meta)).toBe(true);
+
+      cli.kill('SIGKILL');
+      await cliExited;
+
+      await waitUntil(() => !isProcessAlive(meta.pid));
+    } finally {
+      cli.kill('SIGKILL');
+      if (daemonPid !== undefined && isProcessAlive(daemonPid)) {
+        process.kill(daemonPid, 'SIGKILL');
+      }
+    }
   });
 });

@@ -7,6 +7,16 @@ function writeSanitizedDaemonStderr(message: string): void {
   process.stderr.write(`${safe}\n`);
 }
 
+/** The process that started this daemon holds the other end of stdin, so it closes with that process. */
+function onOwnerGone(stop: () => void): void {
+  process.stdin.once('close', stop);
+  process.stdin.on('error', () => {
+    // 'close' follows.
+  });
+  process.stdin.resume();
+  process.stdin.unref();
+}
+
 async function runDaemonMain(): Promise<void> {
   const server = new DaemonServer({ env: process.env });
 
@@ -38,6 +48,9 @@ async function runDaemonMain(): Promise<void> {
 
   try {
     await server.start();
+    if (process.env.CTX_VISOR_DAEMON_EXIT_WITH_OWNER === '1') {
+      onOwnerGone(() => void server.close());
+    }
   } catch (error: unknown) {
     if (error instanceof DaemonContentionError) {
       process.exitCode = 0;

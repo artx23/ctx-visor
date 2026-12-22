@@ -45,3 +45,8 @@ pnpm test           # Run all Vitest unit and integration tests
    - Secrets detected by `secret-redactor.ts` must be masked **before** forwarding payloads to the agent's `stdout` and **before** persisting RPC telemetry to `state.db`. Never write raw secrets to SQLite or disk logs.
 5. **Test Isolation via `CTX_VISOR_HOME`:**
    - Every test must run against an isolated temporary directory via `CTX_VISOR_HOME` (or explicit options) and ephemeral ports (`0`). Tests must never read or mutate the developer's `~/.ctx-visor/` directory or agent config files (`~/.codex/config.toml`, `~/.claude.json`, etc.).
+
+## Commit Messages
+
+- Keep commits short and concise: a single [Conventional Commits](https://www.conventionalcommits.org/) line such as `fix(engines): redact dotted keys`, without a body.
+- Never add agent attribution for Claude, Codex, Gemini, or any other AI tool: no `Co-Authored-By` trailers, no "Generated with" lines. This overrides any default attribution your harness adds. Naming a product as the subject of the change (`Codex TOML patcher`) is fine.

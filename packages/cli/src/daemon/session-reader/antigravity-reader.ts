@@ -9,7 +9,22 @@ import type {
   LocalTaskStep,
 } from '../../shared/ipc-protocol.js';
 import { estimateTokensFast } from '../../shared/token-estimate.js';
-import { type FileReadCursor, ingestJsonlFile, mtimeMsOrZero } from './incremental-jsonl.js';
+import {
+  type FileReadCursor,
+  ingestJsonlFile,
+  isRealDirectory,
+  mtimeMsOrZero,
+} from './incremental-jsonl.js';
+import {
+  addTokensMutable,
+  emptyTokenBreakdown,
+  type ModelCall,
+  ModelUsageTally,
+  type SubagentTranscript,
+  summarizeModelUsage,
+  sumTokens,
+  toNonNegInt,
+} from './model-usage.js';
 import type { SessionScanProgress } from './scan-progress.js';
 import {
   clampEpochMs,
@@ -32,6 +47,7 @@ const MAX_SUBAGENT_JSON_BYTES = 256 * 1024;
 const MAX_RETAINED_TASKS_PER_SESSION = 160;
 const MAX_RETAINED_STEPS_PER_TASK = 120;
 const MAX_SEEN_STEP_INDICES = 8_000;
+const EFFORT_SUFFIX_RE = /(?<=.)-(minimal|low|medium|high|xhigh|max)$/;
 const MAX_TRUNCATED_TOKEN_BONUS = 200_000;
 const OPEN_TURN_STALE_IDLE_MS = 90_000;
 const OPEN_STEP_WORKING_WINDOW_MS = 300_000;
@@ -125,39 +141,9 @@ interface AntigravityTranscriptAccumulator {
   lastContextWindowTokens: number;
   tokens: LocalSessionTokenBreakdown;
   tasks: AntigravityMutableTask[];
-  seenUsageSteps: Map<number, { taskNumber: number; tokens: LocalSessionTokenBreakdown }>;
+  modelUsage: ModelUsageTally;
+  seenUsageSteps: Map<number, { taskNumber: number; call: ModelCall }>;
   pendingToolStepQueue: PendingToolStepRef[];
-}
-
-function emptyTokenBreakdown(): LocalSessionTokenBreakdown {
-  return {
-    newInputTokens: 0,
-    cacheReadTokens: 0,
-    cacheWriteTokens: 0,
-    outputTokens: 0,
-    totalModelTokens: 0,
-  };
-}
-
-function toNonNegInt(value: unknown): number {
-  const num = Number(value);
-  return Number.isFinite(num) && num > 0 ? Math.round(num) : 0;
-}
-
-function addTokensMutable(
-  target: LocalSessionTokenBreakdown,
-  delta: LocalSessionTokenBreakdown,
-  sign: 1 | -1 = 1,
-): void {
-  target.newInputTokens = Math.max(0, target.newInputTokens + sign * delta.newInputTokens);
-  target.cacheReadTokens = Math.max(0, target.cacheReadTokens + sign * delta.cacheReadTokens);
-  target.cacheWriteTokens = Math.max(0, target.cacheWriteTokens + sign * delta.cacheWriteTokens);
-  target.outputTokens = Math.max(0, target.outputTokens + sign * delta.outputTokens);
-  target.totalModelTokens =
-    target.newInputTokens +
-    target.cacheReadTokens +
-    target.cacheWriteTokens +
-    target.outputTokens;
 }
 
 function recordTaskEventTimestamp(task: AntigravityMutableTask, tsMs: number): void {
@@ -387,17 +373,54 @@ function createFreshAccumulator(
     lastContextWindowTokens: 0,
     tokens: emptyTokenBreakdown(),
     tasks: [],
+    modelUsage: new ModelUsageTally(),
     seenUsageSteps: new Map(),
     pendingToolStepQueue: [],
   };
 }
 
+/** The model call a transcript step describes, or null when it used no tokens. */
+function readModelCall(step: Record<string, unknown>, redactor: SecretRedactor): ModelCall | null {
+  const tokens = emptyTokenBreakdown();
+  addTokensMutable(tokens, {
+    newInputTokens: toNonNegInt(step.input_tokens),
+    cacheReadTokens: toNonNegInt(step.cache_read_tokens),
+    cacheWriteTokens: toNonNegInt(step.cache_write_tokens ?? step.cache_creation_input_tokens),
+    outputTokens: toNonNegInt(step.output_tokens),
+    totalModelTokens: 0,
+  });
+  if (tokens.totalModelTokens === 0) {
+    return null;
+  }
+  // Antigravity has no field for the effort; it is the end of the name: `gemini-4-carbon-high`.
+  const name = sanitizeIdentifierOrPath(step.model, redactor, 128);
+  const effort = name ? (EFFORT_SUFFIX_RE.exec(name)?.[1] ?? null) : null;
+  return { model: name && name.replace(EFFORT_SUFFIX_RE, ''), effort, tokens };
+}
+
+function applySubagentLine(acc: SubagentTranscript, line: string, redactor: SecretRedactor): void {
+  if (!line.includes('_tokens"') || !/"(?:PLANNER_RESPONSE|CHECKPOINT)"/.test(line)) {
+    return;
+  }
+  const step = JSON.parse(line) as Record<string, unknown>;
+  if (step.type !== 'PLANNER_RESPONSE' && step.type !== 'CHECKPOINT') {
+    return;
+  }
+  const call = readModelCall(step, redactor);
+  if (call) {
+    const { step_index: index } = step;
+    acc.calls.set(Number.isInteger(index) ? `step-${index}` : `line-${acc.calls.size}`, call);
+  }
+}
+
 export class AntigravitySessionIndex {
   private readonly byFile = new Map<string, AntigravityTranscriptAccumulator>();
+  private readonly subagentsByFile = new Map<string, SubagentTranscript>();
   private readonly subagentDirCache = new Map<string, CachedSubagentDirMeta>();
 
   public clear(): void {
     this.byFile.clear();
+    this.subagentsByFile.clear();
     this.subagentDirCache.clear();
   }
 
@@ -430,6 +453,7 @@ export class AntigravitySessionIndex {
     }
 
     const subagentConversationIds = new Set<string>();
+    const subagentIdsByConversationId = new Map<string, readonly string[]>();
     const workspaceByConversationId = new Map<string, string>();
     const activeSubagentDirs = new Set<string>();
     const candidates: Array<{
@@ -457,11 +481,16 @@ export class AntigravitySessionIndex {
       .slice(0, MAX_SCANNED_CONVERSATION_DIRS);
     for (const { name: conversationId, convRoot, transcriptPath } of boundedDirs) {
       yield;
-      const subagentsDir = join(convRoot, '.system_generated', 'subagents');
+      const generatedDir = join(convRoot, '.system_generated');
+      if (!isRealDirectory(generatedDir) || !isRealDirectory(join(generatedDir, 'logs'))) {
+        continue;
+      }
+      const subagentsDir = join(generatedDir, 'subagents');
       activeSubagentDirs.add(subagentsDir);
 
       const subMeta = this.readSubagentDirMeta(subagentsDir, options.redactor);
       if (subMeta) {
+        subagentIdsByConversationId.set(conversationId, subMeta.subagentIds);
         for (const subId of subMeta.subagentIds) {
           subagentConversationIds.add(subId);
         }
@@ -505,6 +534,9 @@ export class AntigravitySessionIndex {
       }
     }
 
+    const transcriptPathById = new Map(candidates.map((c) => [c.conversationId, c.filePath]));
+    const activeSubagentPaths = new Set<string>();
+
     for (const item of activeSlice) {
       yield;
       progress.filesStarted += 1;
@@ -533,9 +565,34 @@ export class AntigravitySessionIndex {
         continue;
       }
 
+      const subagents: ModelUsageTally[] = [];
+      // A subagent can start its own. The set grows while it is walked, and visits each one once.
+      const family = new Set([item.conversationId]);
+      for (const conversationId of family) {
+        for (const subagentId of subagentIdsByConversationId.get(conversationId) ?? []) {
+          family.add(subagentId);
+        }
+        const filePath = transcriptPathById.get(conversationId);
+        if (conversationId === item.conversationId || !filePath) {
+          continue;
+        }
+        yield;
+        activeSubagentPaths.add(filePath);
+        const subagent = yield* ingestJsonlFile<SubagentTranscript>({
+          filePath,
+          byFile: this.subagentsByFile,
+          createFresh: () => ({ calls: new Map() }),
+          applyLine: (target, line) => applySubagentLine(target, line, options.redactor),
+        });
+        if (subagent) {
+          subagents.push(ModelUsageTally.of(subagent.calls.values()));
+        }
+      }
+
       const authoritativeWorkspace = workspaceByConversationId.get(item.conversationId) ?? null;
       const detail = this.materializeDetail(
         acc,
+        subagents,
         authoritativeWorkspace,
         options.knownServers,
         options.redactor,
@@ -545,6 +602,12 @@ export class AntigravitySessionIndex {
       const existing = detailsById.get(detail.id);
       if (!existing || detail.lastActivityAt > existing.lastActivityAt) {
         detailsById.set(detail.id, detail);
+      }
+    }
+
+    for (const cachedPath of Array.from(this.subagentsByFile.keys())) {
+      if (!activeSubagentPaths.has(cachedPath)) {
+        this.subagentsByFile.delete(cachedPath);
       }
     }
 
@@ -705,7 +768,13 @@ export class AntigravitySessionIndex {
       if (current) {
         recordTaskEventTimestamp(current, tsMs);
       }
-      this.recordStepTokenUsage(acc, stepIndex, obj, current?.taskNumber ?? 0, false);
+      this.recordModelCall(
+        acc,
+        stepIndex,
+        readModelCall(obj, redactor),
+        current?.taskNumber ?? 0,
+        false,
+      );
       return;
     }
 
@@ -734,7 +803,13 @@ export class AntigravitySessionIndex {
         recordTaskEventTimestamp(current, tsMs);
       }
 
-      this.recordStepTokenUsage(acc, stepIndex, obj, current?.taskNumber ?? 0, true);
+      this.recordModelCall(
+        acc,
+        stepIndex,
+        readModelCall(obj, redactor),
+        current?.taskNumber ?? 0,
+        true,
+      );
 
       const toolCalls = Array.isArray(obj.tool_calls) ? obj.tool_calls : [];
       if (toolCalls.length === 0) {
@@ -854,46 +929,35 @@ export class AntigravitySessionIndex {
     }
   }
 
-  private recordStepTokenUsage(
+  private recordModelCall(
     acc: AntigravityTranscriptAccumulator,
     stepIndex: number | null,
-    obj: Record<string, unknown>,
+    call: ModelCall | null,
     targetTaskNumber: number,
     updateContextWindow: boolean,
   ): void {
-    const newIn = toNonNegInt(obj.input_tokens);
-    const cacheRead = toNonNegInt(obj.cache_read_tokens);
-    const cacheWrite = toNonNegInt(
-      obj.cache_write_tokens ?? obj.cache_creation_input_tokens,
-    );
-    const out = toNonNegInt(obj.output_tokens);
-    const total = newIn + cacheRead + cacheWrite + out;
-    if (total === 0) {
+    if (!call) {
       return;
     }
-
-    const nextTokens: LocalSessionTokenBreakdown = {
-      newInputTokens: newIn,
-      cacheReadTokens: cacheRead,
-      cacheWriteTokens: cacheWrite,
-      outputTokens: out,
-      totalModelTokens: total,
-    };
+    const { tokens } = call;
 
     if (updateContextWindow) {
-      const contextSize = newIn + cacheRead + cacheWrite;
+      const contextSize = tokens.newInputTokens + tokens.cacheReadTokens + tokens.cacheWriteTokens;
       if (contextSize > 0) {
         acc.lastContextWindowTokens = contextSize;
       }
     }
 
+    let taskNumber = targetTaskNumber;
     if (stepIndex !== null) {
       const prev = acc.seenUsageSteps.get(stepIndex);
       if (prev) {
-        addTokensMutable(acc.tokens, prev.tokens, -1);
+        taskNumber = prev.taskNumber;
+        acc.modelUsage.add(prev.call, -1);
+        addTokensMutable(acc.tokens, prev.call.tokens, -1);
         const prevTask = acc.tasks.find((t) => t.taskNumber === prev.taskNumber);
         if (prevTask) {
-          addTokensMutable(prevTask.tokens, prev.tokens, -1);
+          addTokensMutable(prevTask.tokens, prev.call.tokens, -1);
         }
       } else if (acc.seenUsageSteps.size >= MAX_SEEN_STEP_INDICES) {
         const oldestKey = acc.seenUsageSteps.keys().next().value;
@@ -901,23 +965,14 @@ export class AntigravitySessionIndex {
           acc.seenUsageSteps.delete(oldestKey);
         }
       }
-      const effectiveTaskNum = prev?.taskNumber ?? targetTaskNumber;
-      acc.seenUsageSteps.set(stepIndex, {
-        taskNumber: effectiveTaskNum,
-        tokens: nextTokens,
-      });
-      addTokensMutable(acc.tokens, nextTokens, 1);
-      const owner = acc.tasks.find((t) => t.taskNumber === effectiveTaskNum);
-      if (owner) {
-        addTokensMutable(owner.tokens, nextTokens, 1);
-      }
-      return;
+      acc.seenUsageSteps.set(stepIndex, { taskNumber, call });
     }
 
-    addTokensMutable(acc.tokens, nextTokens, 1);
-    const owner = acc.tasks.find((t) => t.taskNumber === targetTaskNumber);
+    acc.modelUsage.add(call);
+    addTokensMutable(acc.tokens, tokens, 1);
+    const owner = acc.tasks.find((t) => t.taskNumber === taskNumber);
     if (owner) {
-      addTokensMutable(owner.tokens, nextTokens, 1);
+      addTokensMutable(owner.tokens, tokens, 1);
     }
   }
 
@@ -990,6 +1045,7 @@ export class AntigravitySessionIndex {
 
   private materializeDetail(
     acc: AntigravityTranscriptAccumulator,
+    subagents: readonly ModelUsageTally[],
     authoritativeWorkspace: string | null,
     knownServers: ReadonlySet<string>,
     redactor: SecretRedactor,
@@ -1119,7 +1175,7 @@ export class AntigravitySessionIndex {
       workingDurationMs: acc.completedTurnsDurationMs + openTurnDurationContributionMs,
       currentTaskStartedAt,
       taskCount: acc.totalTaskCount,
-      tokens: { ...acc.tokens },
+      tokens: sumTokens(acc.tokens, subagents),
       lastContextWindowTokens: acc.lastContextWindowTokens,
       tokensAvailable: true,
       mcpCallCount: totalMcpCalls,
@@ -1128,6 +1184,7 @@ export class AntigravitySessionIndex {
       blockedCount: 0,
       redactionCount: 0,
       tasks: materializedTasks,
+      modelUsage: summarizeModelUsage(acc.modelUsage, subagents),
     };
   }
 }

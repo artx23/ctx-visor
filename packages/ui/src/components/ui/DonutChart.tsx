@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { type ReactNode, useState } from 'react';
 
 export interface DonutSegment {
   id: string;
@@ -10,6 +10,10 @@ export interface DonutSegment {
   valueText: string;
   /** Optional second line under the label. */
   hint?: string;
+  /** A decorative icon: the label must carry the meaning. */
+  icon?: ReactNode;
+  /** The figure for `extraColumnLabel`. */
+  extraText?: string;
 }
 
 export interface DonutChartProps {
@@ -17,6 +21,10 @@ export interface DonutChartProps {
   segments: readonly DonutSegment[];
   centerValue: string;
   centerLabel: string;
+  /** Adds a column after the share, e.g. to compare it with a share of something else. */
+  extraColumnLabel?: string;
+  /** Heading of the share column. Needed once there is another one to tell it from. */
+  shareColumnLabel?: string;
 }
 
 const SIZE = 120;
@@ -31,10 +39,20 @@ export function formatSharePct(value: number, total: number): string {
     return '0%';
   }
   const pct = Math.round((value / total) * 100);
-  return pct === 0 ? '<1%' : `${pct}%`;
+  if (pct === 0) {
+    return '<1%';
+  }
+  return pct === 100 && value < total ? '>99%' : `${pct}%`;
 }
 
-export function DonutChart({ label, segments, centerValue, centerLabel }: DonutChartProps) {
+export function DonutChart({
+  label,
+  segments,
+  centerValue,
+  centerLabel,
+  extraColumnLabel,
+  shareColumnLabel,
+}: DonutChartProps) {
   const [activeId, setActiveId] = useState<string | null>(null);
 
   const total = segments.reduce((sum, s) => sum + Math.max(0, s.value), 0);
@@ -102,33 +120,62 @@ export function DonutChart({ label, segments, centerValue, centerLabel }: DonutC
         </div>
       </div>
 
-      <ul className="w-full min-w-0 flex-1">
-        {segments.map((segment) => (
-          <li
-            key={segment.id}
-            onPointerEnter={() => setActiveId(segment.id)}
-            className={`flex items-center gap-2.5 rounded-md px-2 py-1.5 text-sm transition-colors ${
-              active?.id === segment.id ? 'bg-visor-elevated' : ''
-            }`}
+      <div className="w-full min-w-0 flex-1">
+        {extraColumnLabel && (
+          // Hidden from assistive tech: every row repeats the names of its figures.
+          <div
+            aria-hidden="true"
+            className="flex justify-end gap-2.5 px-2 pb-1 text-right text-xs text-visor-muted"
           >
-            <span
-              aria-hidden="true"
-              className="size-3 shrink-0 rounded-sm"
-              style={{ backgroundColor: segment.color }}
-            />
-            <span className="min-w-0 flex-1">
-              <span className="block truncate font-medium text-visor-fg">{segment.label}</span>
-              {segment.hint && (
-                <span className="block text-ui text-visor-muted">{segment.hint}</span>
+            <span className="w-12">{shareColumnLabel}</span>
+            <span className="w-12">{extraColumnLabel}</span>
+          </div>
+        )}
+        <ul>
+          {segments.map((segment) => (
+            <li
+              key={segment.id}
+              onPointerEnter={() => setActiveId(segment.id)}
+              className={`flex items-center gap-2.5 rounded-md px-2 py-1.5 text-sm transition-colors ${
+                extraColumnLabel ? 'flex-wrap sm:flex-nowrap' : ''
+              } ${active?.id === segment.id ? 'bg-visor-elevated' : ''}`}
+            >
+              <span
+                aria-hidden="true"
+                className="size-3 shrink-0 rounded-sm"
+                style={{ backgroundColor: segment.color }}
+              />
+              {segment.icon && (
+                <span aria-hidden="true" className="shrink-0 text-visor-muted [&>svg]:size-4">
+                  {segment.icon}
+                </span>
               )}
-            </span>
-            <span className="shrink-0 text-visor-muted tabular-nums">{segment.valueText}</span>
-            <span className="w-11 shrink-0 text-right font-semibold text-visor-fg tabular-nums">
-              {formatSharePct(segment.value, total)}
-            </span>
-          </li>
-        ))}
-      </ul>
+              {/* On a phone the wide basis moves a longer set of figures to a line of its own. */}
+              <span
+                className={`min-w-0 flex-1 ${extraColumnLabel ? 'basis-2/3 sm:basis-0' : ''}`}
+              >
+                <span className="block truncate font-medium text-visor-fg">{segment.label}</span>
+                {segment.hint && (
+                  <span className="block text-ui text-visor-muted">{segment.hint}</span>
+                )}
+              </span>
+              <span className="ml-auto flex shrink-0 gap-2.5 tabular-nums">
+                <span className="text-visor-muted">{segment.valueText}</span>{' '}
+                <span className="w-12 text-right font-semibold text-visor-fg">
+                  {extraColumnLabel && <span className="sr-only">{shareColumnLabel}: </span>}
+                  {formatSharePct(segment.value, total)}
+                </span>{' '}
+                {extraColumnLabel && (
+                  <span className="w-12 text-right font-semibold text-visor-fg">
+                    <span className="sr-only">{extraColumnLabel}: </span>
+                    {segment.extraText}
+                  </span>
+                )}
+              </span>
+            </li>
+          ))}
+        </ul>
+      </div>
     </figure>
   );
 }

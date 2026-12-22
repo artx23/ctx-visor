@@ -131,6 +131,26 @@ export interface LocalSessionTokenBreakdown {
   totalModelTokens: number;
 }
 
+export interface LocalUsageCost {
+  /** Input and cache writes. */
+  newContextUsd: number;
+  cachedUsd: number;
+  outputUsd: number;
+}
+
+export interface LocalModelUsage {
+  /** Null when the transcript does not name the model. */
+  model: string | null;
+  callCount: number;
+  /** The part of `callCount` made by subagents and automatic reviews. */
+  subagentCallCount: number;
+  /** Calls by reasoning effort, most used first. Calls with no recorded effort are left out. */
+  efforts: Array<{ effort: string; callCount: number }>;
+  tokens: LocalSessionTokenBreakdown;
+  /** Estimate at public API prices, not a bill. Null when the model has no known price. */
+  listPrice: LocalUsageCost | null;
+}
+
 export interface LocalCorrelatedFirewallCall {
   eventId: number;
   responseEventId: number | null;
@@ -194,6 +214,9 @@ export interface LocalSessionSummary {
   workingDurationMs: number;
   currentTaskStartedAt: string | null;
   taskCount: number;
+  /** Set for a background thread that is already counted in this other session. */
+  parentSessionId?: string;
+  /** Everything the session used, subagents included; `tasks` cover the chat itself only. */
   tokens: LocalSessionTokenBreakdown;
   lastContextWindowTokens?: number;
   tokensAvailable: boolean;
@@ -207,6 +230,8 @@ export interface LocalSessionSummary {
 
 export interface LocalSessionDetail extends LocalSessionSummary {
   tasks: LocalSessionTask[];
+  /** One entry per model, most called first. */
+  modelUsage: LocalModelUsage[];
 }
 
 export interface LocalSessionReaderStatus {

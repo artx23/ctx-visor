@@ -14,6 +14,17 @@ import {
   ingestJsonlFile,
   readIncrementalJsonlLines,
 } from './incremental-jsonl.js';
+import {
+  addTokensMutable,
+  asRecord,
+  emptyTokenBreakdown,
+  type ModelCall,
+  ModelUsageTally,
+  parseEffort,
+  summarizeModelUsage,
+  sumTokens,
+  toNonNegInt,
+} from './model-usage.js';
 import type { SessionScanProgress } from './scan-progress.js';
 import {
   clampEpochMs,
@@ -74,10 +85,13 @@ interface CumulativeUsageSnapshot {
 
 interface CodexRolloutAccumulator {
   threadId: string;
+  /** Set for a thread that another thread started: a subagent or an automatic review. */
+  parentThreadId: string | null;
   filePath: string;
   cursor?: FileReadCursor;
   cwd: string | null;
   model: string | null;
+  effort: string | null;
   originator: string | null;
   startedAtMs: number;
   lastActivityAtMs: number;
@@ -86,42 +100,12 @@ interface CodexRolloutAccumulator {
   completedTurnsDurationMs: number;
   usesPerResponseRecords: boolean;
   lastCumulative: CumulativeUsageSnapshot;
-  seenResponseIds: Map<string, { taskNumber: number; tokens: LocalSessionTokenBreakdown }>;
+  modelUsage: ModelUsageTally;
+  seenResponseIds: Map<string, { taskNumber: number; call: ModelCall }>;
   tokens: LocalSessionTokenBreakdown;
   tasks: CodexMutableTask[];
   openStepByCallId: Map<string, { taskNumber: number; stepIdx: number }>;
   syntheticRespSeq: number;
-}
-
-function emptyTokens(): LocalSessionTokenBreakdown {
-  return {
-    newInputTokens: 0,
-    cacheReadTokens: 0,
-    cacheWriteTokens: 0,
-    outputTokens: 0,
-    totalModelTokens: 0,
-  };
-}
-
-function toNonNegInt(value: unknown): number {
-  const num = Number(value);
-  return Number.isFinite(num) && num > 0 ? Math.round(num) : 0;
-}
-
-function addTokensMutable(
-  target: LocalSessionTokenBreakdown,
-  delta: LocalSessionTokenBreakdown,
-  sign: 1 | -1 = 1,
-): void {
-  target.newInputTokens = Math.max(0, target.newInputTokens + sign * delta.newInputTokens);
-  target.cacheReadTokens = Math.max(0, target.cacheReadTokens + sign * delta.cacheReadTokens);
-  target.cacheWriteTokens = Math.max(0, target.cacheWriteTokens + sign * delta.cacheWriteTokens);
-  target.outputTokens = Math.max(0, target.outputTokens + sign * delta.outputTokens);
-  target.totalModelTokens =
-    target.newInputTokens +
-    target.cacheReadTokens +
-    target.cacheWriteTokens +
-    target.outputTokens;
 }
 
 function extractThreadIdFromFilename(filePath: string): string {
@@ -176,6 +160,24 @@ function* collectCodexRolloutFiles(
   }
 }
 
+/** The thread a user started that led to this one, or the thread itself. */
+function rootThread(
+  thread: CodexRolloutAccumulator,
+  threadsById: ReadonlyMap<string, CodexRolloutAccumulator>,
+): CodexRolloutAccumulator {
+  const visited = new Set<CodexRolloutAccumulator>();
+  let root = thread;
+  while (root.parentThreadId && !visited.has(root)) {
+    visited.add(root);
+    const parent = threadsById.get(root.parentThreadId);
+    if (!parent) {
+      break;
+    }
+    root = parent;
+  }
+  return root;
+}
+
 export class CodexSessionIndex {
   private readonly byFile = new Map<string, CodexRolloutAccumulator>();
   private indexCursor: FileReadCursor | undefined;
@@ -228,6 +230,7 @@ export class CodexSessionIndex {
       }
     }
 
+    const threadsById = new Map<string, CodexRolloutAccumulator>();
     for (const item of activeSlice) {
       yield;
       progress.filesStarted += 1;
@@ -240,9 +243,11 @@ export class CodexSessionIndex {
         byFile: this.byFile,
         createFresh: () => ({
           threadId: defaultThreadId,
+          parentThreadId: null,
           filePath: item.filePath,
           cwd: null,
           model: null,
+          effort: null,
           originator: null,
           startedAtMs: safeFallbackMs,
           // Filled from events only: copying or renaming a session changes the file time, not its age.
@@ -252,8 +257,9 @@ export class CodexSessionIndex {
           completedTurnsDurationMs: 0,
           usesPerResponseRecords: false,
           lastCumulative: { inputTokens: 0, cachedInputTokens: 0, outputTokens: 0 },
+          modelUsage: new ModelUsageTally(),
           seenResponseIds: new Map(),
-          tokens: emptyTokens(),
+          tokens: emptyTokenBreakdown(),
           tasks: [],
           openStepByCallId: new Map(),
           syntheticRespSeq: 0,
@@ -281,10 +287,36 @@ export class CodexSessionIndex {
       const existing = detailsById.get(detail.id);
       if (!existing || detail.lastActivityAt > existing.lastActivityAt) {
         detailsById.set(detail.id, detail);
+        threadsById.set(acc.threadId, acc);
+        // After every file, because results are also published while the scan is running.
+        this.countBackgroundThreads(threadsById, detailsById);
       }
     }
 
     return detected;
+  }
+
+  /** Codex keeps subagents and automatic reviews in files of their own; adds them to their session. */
+  private countBackgroundThreads(
+    threadsById: ReadonlyMap<string, CodexRolloutAccumulator>,
+    detailsById: ReadonlyMap<string, LocalSessionDetail>,
+  ): void {
+    const usageByRoot = new Map<CodexRolloutAccumulator, ModelUsageTally[]>();
+    for (const thread of threadsById.values()) {
+      const root = rootThread(thread, threadsById);
+      const detail = detailsById.get(`codex:${thread.threadId}`);
+      if (root !== thread && detail) {
+        detail.parentSessionId = `codex:${root.threadId}`;
+        usageByRoot.set(root, [...(usageByRoot.get(root) ?? []), thread.modelUsage]);
+      }
+    }
+    for (const [root, subagents] of usageByRoot) {
+      const detail = detailsById.get(`codex:${root.threadId}`);
+      if (detail) {
+        detail.tokens = sumTokens(root.tokens, subagents);
+        detail.modelUsage = summarizeModelUsage(root.modelUsage, subagents);
+      }
+    }
   }
 
   private *syncSessionIndexTitles(
@@ -380,6 +412,7 @@ export class CodexSessionIndex {
       if (safeId) {
         acc.threadId = safeId;
       }
+      acc.parentThreadId = sanitizeIdentifierOrPath(payload.parent_thread_id, redactor, 128);
       if (!acc.cwd) {
         acc.cwd = sanitizeIdentifierOrPath(payload.cwd, redactor, 2_048);
       }
@@ -401,6 +434,7 @@ export class CodexSessionIndex {
       if (safeModel) {
         acc.model = safeModel;
       }
+      acc.effort = parseEffort(payload.effort);
       return;
     }
 
@@ -409,7 +443,7 @@ export class CodexSessionIndex {
       (topType === 'event_msg' && payload?.type === 'token_usage_record')
     ) {
       const rec = payload ?? obj;
-      this.applyPerResponseUsageRecord(acc, rec, tsMs);
+      this.applyPerResponseUsageRecord(acc, rec, redactor, tsMs);
       return;
     }
 
@@ -501,6 +535,8 @@ export class CodexSessionIndex {
 
           if (delta.totalModelTokens > 0) {
             addTokensMutable(acc.tokens, delta, 1);
+            // Codex reports the running total after every response, so each growth is one call.
+            acc.modelUsage.add({ model: acc.model, effort: acc.effort, tokens: delta });
             let current = acc.tasks[acc.tasks.length - 1];
             if (!current) {
               this.openNewTask(acc, 'Codex run', false, tsMs);
@@ -658,6 +694,7 @@ export class CodexSessionIndex {
   private applyPerResponseUsageRecord(
     acc: CodexRolloutAccumulator,
     rec: Record<string, unknown>,
+    redactor: SecretRedactor,
     tsMs: number,
   ): void {
     const usageSource =
@@ -685,9 +722,18 @@ export class CodexSessionIndex {
 
     if (!acc.usesPerResponseRecords) {
       acc.usesPerResponseRecords = true;
-      acc.tokens = emptyTokens();
-      for (const task of acc.tasks) {
-        task.tokens = emptyTokens();
+      // A thread that a newer Codex continued has records only from then on. What the running total
+      // counted before stays, unless it may already include this response.
+      const threadUsage = asRecord(rec.thread_token_usage);
+      const threadTokens =
+        toNonNegInt(threadUsage?.input_tokens) + toNonNegInt(threadUsage?.output_tokens);
+      const countedTokens = acc.lastCumulative.inputTokens + acc.lastCumulative.outputTokens;
+      if (threadTokens - input - output < countedTokens) {
+        acc.tokens = emptyTokenBreakdown();
+        acc.modelUsage.clear();
+        for (const task of acc.tasks) {
+          task.tokens = emptyTokenBreakdown();
+        }
       }
     }
 
@@ -705,10 +751,11 @@ export class CodexSessionIndex {
 
     const prev = acc.seenResponseIds.get(respId);
     if (prev) {
-      addTokensMutable(acc.tokens, prev.tokens, -1);
+      acc.modelUsage.add(prev.call, -1);
+      addTokensMutable(acc.tokens, prev.call.tokens, -1);
       const ownerTask = acc.tasks.find((t) => t.taskNumber === prev.taskNumber);
       if (ownerTask) {
-        addTokensMutable(ownerTask.tokens, prev.tokens, -1);
+        addTokensMutable(ownerTask.tokens, prev.call.tokens, -1);
       }
     } else if (acc.seenResponseIds.size >= MAX_SEEN_RESPONSE_IDS) {
       const oldestKey = acc.seenResponseIds.keys().next().value;
@@ -718,7 +765,13 @@ export class CodexSessionIndex {
     }
 
     const targetTaskNum = prev?.taskNumber ?? current.taskNumber;
-    acc.seenResponseIds.set(respId, { taskNumber: targetTaskNum, tokens: nextTokens });
+    const call: ModelCall = {
+      model: sanitizeIdentifierOrPath(rec.model, redactor, 128) ?? (prev?.call ?? acc).model,
+      effort: (prev?.call ?? acc).effort,
+      tokens: nextTokens,
+    };
+    acc.seenResponseIds.set(respId, { taskNumber: targetTaskNum, call });
+    acc.modelUsage.add(call);
     addTokensMutable(acc.tokens, nextTokens, 1);
     // The task is gone once a long session drops its oldest ones; its tokens go to no other task.
     const owner = acc.tasks.find((t) => t.taskNumber === targetTaskNum);
@@ -782,7 +835,7 @@ export class CodexSessionIndex {
       endedAtMs: null,
       explicitDurationMs: null,
       hasAssistantReply: false,
-      tokens: emptyTokens(),
+      tokens: emptyTokenBreakdown(),
       steps: [],
     });
 
@@ -901,6 +954,7 @@ export class CodexSessionIndex {
       blockedCount: 0,
       redactionCount: 0,
       tasks: materializedTasks,
+      modelUsage: summarizeModelUsage(acc.modelUsage, []),
     };
   }
 }

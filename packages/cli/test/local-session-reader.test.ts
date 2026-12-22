@@ -1297,12 +1297,13 @@ describe('v0.2 UX accounting, policy wildcards, and read-only local session read
     expect(parentSummary.title).toContain('Додати Antigravity у список джерел сесій');
     expect(parentSummary.title).not.toContain('CONTEXT_SUMMARY');
     expect(parentSummary.title).not.toContain(canaryKey);
+    // 116,600 of the conversation itself and 3,250 of its subagent.
     expect(parentSummary.tokens).toEqual({
-      newInputTokens: 11_000,
+      newInputTokens: 14_000,
       cacheReadTokens: 104_000,
       cacheWriteTokens: 0,
-      outputTokens: 1_600,
-      totalModelTokens: 116_600,
+      outputTokens: 1_850,
+      totalModelTokens: 119_850,
     });
     expect(parentSummary.lastContextWindowTokens).toBe(13_600);
     expect(parentSummary.mcpCallCount).toBe(1);

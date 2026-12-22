@@ -920,7 +920,7 @@ export function seedDemoLocalSessions(demoHomeDir: string): {
       cwd: '/Users/dev/Documents/analytics-hub',
       createdAt: nowMs - 180_000,
       lastActivityAt: nowMs,
-      model: 'claude-opus-4-6',
+      model: 'claude-opus-5-6',
       isArchived: false,
       title: 'Audit Edge runtime secrets and clean up staging config',
       completedTurns: 1,
@@ -943,9 +943,10 @@ export function seedDemoLocalSessions(demoHomeDir: string): {
       type: 'assistant',
       sessionId: claudeCliId,
       timestamp: isoAt(-171_000),
+      effort: 'high',
       message: {
         id: 'msg_demo_c1',
-        model: 'claude-opus-4-6',
+        model: 'claude-opus-5-6',
         usage: {
           input_tokens: 1420,
           cache_read_input_tokens: 18400,
@@ -991,9 +992,10 @@ export function seedDemoLocalSessions(demoHomeDir: string): {
       type: 'assistant',
       sessionId: claudeCliId,
       timestamp: isoAt(-2_000),
+      effort: 'xhigh',
       message: {
         id: 'msg_demo_c2',
-        model: 'claude-opus-4-6',
+        model: 'claude-opus-5-6',
         usage: {
           input_tokens: 1890,
           cache_read_input_tokens: 22100,
@@ -1035,6 +1037,34 @@ export function seedDemoLocalSessions(demoHomeDir: string): {
     'utf8',
   );
 
+  const claudeSubagentsDir = join(claudeProjectBucket, claudeCliId, 'subagents');
+  mkdirSync(claudeSubagentsDir, { recursive: true, mode: 0o700 });
+  const claudeSubagentLines = [0, 1, 2, 3, 4].map((index) =>
+    JSON.stringify({
+      type: 'assistant',
+      isSidechain: true,
+      sessionId: claudeCliId,
+      timestamp: isoAt(-168_000 + index * 2_000),
+      effort: 'medium',
+      message: {
+        id: `msg_demo_sub_${index}`,
+        model: 'claude-sonnet-5-6',
+        usage: {
+          input_tokens: 640,
+          cache_read_input_tokens: index * 5_200,
+          cache_creation_input_tokens: 5_200,
+          output_tokens: 380,
+        },
+        content: [{ type: 'text', text: 'Listed the functions of one workspace folder.' }],
+      },
+    }),
+  );
+  writeFileSync(
+    join(claudeSubagentsDir, 'agent-demo-explore.jsonl'),
+    `${claudeSubagentLines.join('\n')}\n`,
+    'utf8',
+  );
+
   const codexThreadId = '88888888-7777-4666-8555-444444444444';
   writeFileSync(
     join(codexHomeDir, 'session_index.jsonl'),
@@ -1063,7 +1093,8 @@ export function seedDemoLocalSessions(demoHomeDir: string): {
       type: 'turn_context',
       payload: {
         cwd: '/workspace/checkout-service',
-        model: 'gpt-5.3-codex',
+        model: 'gpt-6.3-astra',
+        effort: 'high',
       },
     }),
     JSON.stringify({
@@ -1163,10 +1194,37 @@ export function seedDemoLocalSessions(demoHomeDir: string): {
     'utf8',
   );
 
-  writeFileSync(
-    join(antigravitySubagentsDir, '22222222-3333-4444-8555-666666666666.json'),
+  const antigravitySubagentId = '22222222-3333-4444-8555-666666666666';
+  const antigravitySubagentLogsDir = join(
+    antigravityBrainDir,
+    antigravitySubagentId,
+    '.system_generated',
+    'logs',
+  );
+  mkdirSync(antigravitySubagentLogsDir, { recursive: true, mode: 0o700 });
+  const antigravitySubagentLines = [0, 1, 2].map((index) =>
     JSON.stringify({
-      conversationId: '22222222-3333-4444-8555-666666666666',
+      step_index: index,
+      source: 'MODEL',
+      type: 'PLANNER_RESPONSE',
+      status: 'DONE',
+      created_at: isoAt(-253_000 + index * 1_500),
+      model: 'gemini-4-hydrogen-medium',
+      input_tokens: 2_100,
+      cache_read_tokens: index * 6_400,
+      output_tokens: 260,
+      content: 'Checked one redaction rule.',
+    }),
+  );
+  writeFileSync(
+    join(antigravitySubagentLogsDir, 'transcript.jsonl'),
+    `${antigravitySubagentLines.join('\n')}\n`,
+    'utf8',
+  );
+  writeFileSync(
+    join(antigravitySubagentsDir, `${antigravitySubagentId}.json`),
+    JSON.stringify({
+      conversationId: antigravitySubagentId,
       subagentDescriptor: { typeName: 'research', role: 'Security Auditor' },
       state: 'SUBAGENT_STATE_ALIVE',
       spawnStepIndex: 2,

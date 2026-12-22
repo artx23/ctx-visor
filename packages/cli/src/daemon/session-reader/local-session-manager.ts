@@ -321,7 +321,7 @@ interface SharedScanInput {
 }
 
 function stripSummary(detail: LocalSessionDetail): LocalSessionSummary {
-  const { tasks: _tasks, ...summary } = detail;
+  const { tasks: _tasks, modelUsage: _modelUsage, ...summary } = detail;
   return summary;
 }
 

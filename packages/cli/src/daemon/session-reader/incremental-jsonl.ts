@@ -62,6 +62,15 @@ export function isSafeRegularFile(filePath: string): boolean {
   }
 }
 
+/** False for a link to a directory: transcripts are read only from the folders of the agent. */
+export function isRealDirectory(path: string): boolean {
+  try {
+    return lstatSync(path).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
 /** For ordering files by recency; a missing or unreadable path counts as oldest. */
 export function mtimeMsOrZero(path: string): number {
   try {

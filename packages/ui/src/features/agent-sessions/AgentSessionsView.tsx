@@ -15,7 +15,6 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Badge,
   Button,
-  DonutChart,
   Drawer,
   EmptyState,
   ProgressBar,
@@ -48,6 +47,7 @@ import type {
   SessionRecord,
   StoredRpcEventRecord,
 } from '../../types/studio';
+import { ModelUsageCard } from './ModelUsageCard';
 
 export { groupAgentSessions, normalizeAgentClientName, type GroupedAgentSession };
 
@@ -203,7 +203,8 @@ export function AgentSessionsView({
       match.status,
       match.taskCount,
       match.lastActivityAt,
-      match.tokens.totalModelTokens,
+      ...Object.values(match.tokens),
+      match.parentSessionId,
       match.mcpTokens,
       match.mcpCallCount,
       match.blockedCount,
@@ -336,6 +337,14 @@ export function AgentSessionsView({
     }
   };
 
+  const openLocalSession = (sessionId: string) => {
+    setLocalDetail(null);
+    setDetailLoading(true);
+    setInspectedFirewallCall(null);
+    setExpandedTaskIds(new Set());
+    setSelectedLocalId(sessionId);
+  };
+
   const handleRescan = async () => {
     setRescanning(true);
     try {
@@ -393,6 +402,8 @@ export function AgentSessionsView({
         ? Date.parse(activeSession.currentTaskStartedAt)
         : Number.NaN;
       const tasks = localDetail?.tasks ?? [];
+      const modelUsage = localDetail?.modelUsage ?? [];
+      const { parentSessionId } = activeSession;
       // Count on from the daemon's durations: they leave out idle gaps and include dropped tasks.
       const sinceDetailMs =
         localDetail?.status === 'working' ? Math.max(0, nowMs - detailReceivedAtMs) : 0;
@@ -534,65 +545,23 @@ export function AgentSessionsView({
           </div>
 
           {activeSession.tokensAvailable && activeSession.tokens.totalModelTokens > 0 && (
-            <section
-              aria-label="Model token breakdown"
-              className="rounded-lg border border-visor-border bg-visor-surface p-4"
-            >
-              <div className="flex flex-wrap items-baseline justify-between gap-2">
-                <h3 className="text-sm font-semibold text-visor-fg">
-                  Where the model tokens went
-                </h3>
-                {activeSession.lastContextWindowTokens &&
-                  activeSession.lastContextWindowTokens > 0 && (
-                    <span className="text-ui text-visor-muted tabular-nums">
-                      Current chat context: ~
-                      {formatTokensCompact(activeSession.lastContextWindowTokens)} tokens
-                    </span>
-                  )}
-              </div>
-              <div className="mt-4">
-                <DonutChart
-                  label="Model tokens by type"
-                  centerValue={formatTokensCompact(activeSession.tokens.totalModelTokens)}
-                  centerLabel="tokens in all API calls"
-                  segments={[
-                    {
-                      id: 'new',
-                      label: 'New context',
-                      hint: 'Your prompts, files and tool results (input + cache write)',
-                      value:
-                        activeSession.tokens.newInputTokens + activeSession.tokens.cacheWriteTokens,
-                      color: 'var(--color-visor-chart-1)',
-                      valueText: formatInteger(
-                        activeSession.tokens.newInputTokens + activeSession.tokens.cacheWriteTokens,
-                      ),
-                    },
-                    {
-                      id: 'output',
-                      label: 'Output',
-                      hint: 'Written by the model',
-                      value: activeSession.tokens.outputTokens,
-                      color: 'var(--color-visor-chart-4)',
-                      valueText: formatInteger(activeSession.tokens.outputTokens),
-                    },
-                    {
-                      id: 'cached',
-                      label: 'Cached history',
-                      hint: 'Earlier conversation re-read on every call, ~90% cheaper',
-                      value: activeSession.tokens.cacheReadTokens,
-                      color: 'var(--color-visor-chart-3)',
-                      valueText: formatInteger(activeSession.tokens.cacheReadTokens),
-                    },
-                  ]}
-                />
-              </div>
-            </section>
+            <ModelUsageCard
+              key={activeSession.id}
+              session={activeSession}
+              modelUsage={modelUsage}
+              onOpenParent={parentSessionId ? () => openLocalSession(parentSessionId) : undefined}
+            />
           )}
 
           <section aria-label="Tasks in this session" className="flex flex-col gap-3">
             <h3 className="text-base font-semibold text-visor-fg">
               Tasks &amp; execution steps ({tasks.length})
             </h3>
+            {tasks.length > 0 && modelUsage.some((usage) => usage.subagentCallCount > 0) && (
+              <p className="-mt-2 text-ui text-visor-muted">
+                Task tokens cover the chat itself. Subagents are counted only in the totals above.
+              </p>
+            )}
 
             {detailLoading && tasks.length === 0 ? (
               <div className="rounded-lg border border-visor-border bg-visor-surface p-4 text-sm text-visor-muted">
@@ -687,7 +656,7 @@ export function AgentSessionsView({
                               <div
                                 title={
                                   task.tokens.cacheReadTokens > 0
-                                    ? `Existing conversation history re-read from prompt cache (${formatInteger(task.tokens.cacheReadTokens)} tokens, ~90% cheaper than new tokens)`
+                                    ? `Existing conversation history re-read from prompt cache (${formatInteger(task.tokens.cacheReadTokens)} tokens, much cheaper than new ones)`
                                     : undefined
                                 }
                               >
@@ -1007,10 +976,7 @@ export function AgentSessionsView({
       <li key={sess.id}>
         <button
           type="button"
-          onClick={() => {
-            setExpandedTaskIds(new Set());
-            setSelectedLocalId(sess.id);
-          }}
+          onClick={() => openLocalSession(sess.id)}
           className="flex w-full cursor-pointer flex-wrap items-center justify-between gap-3 rounded-lg border border-visor-border bg-visor-surface px-4 py-3.5 text-left transition-colors hover:border-visor-accent-fill/60 hover:bg-visor-elevated/40 focus-visible:outline-2 focus-visible:outline-visor-accent"
         >
           <IconChip tone={sess.status === 'working' ? 'ok' : 'neutral'}>

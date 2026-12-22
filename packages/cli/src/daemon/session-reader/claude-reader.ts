@@ -1,5 +1,5 @@
 import { existsSync, lstatSync, readdirSync, type Dirent } from 'node:fs';
-import { basename, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import type { SecretRedactor } from '../../engines/secret-redactor.js';
 import type {
   LocalSessionDetail,
@@ -9,7 +9,24 @@ import type {
   LocalTaskStep,
 } from '../../shared/ipc-protocol.js';
 import type { ClaudeDesktopSessionMeta } from './claude-desktop-meta.js';
-import { type FileReadCursor, ingestJsonlFile, mtimeMsOrZero } from './incremental-jsonl.js';
+import {
+  type FileReadCursor,
+  ingestJsonlFile,
+  isRealDirectory,
+  mtimeMsOrZero,
+} from './incremental-jsonl.js';
+import {
+  addTokensMutable,
+  asRecord,
+  emptyTokenBreakdown,
+  type ModelCall,
+  ModelUsageTally,
+  parseEffort,
+  type SubagentTranscript,
+  summarizeModelUsage,
+  sumTokens,
+  toNonNegInt,
+} from './model-usage.js';
 import type { SessionScanProgress } from './scan-progress.js';
 import {
   clampEpochMs,
@@ -30,6 +47,7 @@ const FAST_BULK_TOOL_RESULT_THRESHOLD = 131_072;
 const MAX_RETAINED_TASKS_PER_SESSION = 160;
 const MAX_RETAINED_STEPS_PER_TASK = 120;
 const MAX_SEEN_MESSAGE_IDS = 5_000;
+const MAX_SUBAGENT_FILES_PER_SESSION = 256;
 const OPEN_TURN_STALE_IDLE_MS = 90_000;
 const OPEN_STEP_WORKING_WINDOW_MS = 300_000;
 const MAX_ACTIVE_EVENT_GAP_MS = 5 * 60_000;
@@ -86,40 +104,12 @@ interface ClaudeTranscriptAccumulator {
   lastContextWindowTokens: number;
   tokens: LocalSessionTokenBreakdown;
   tasks: MutableTask[];
-  seenMessages: Map<string, { taskNumber: number; tokens: LocalSessionTokenBreakdown }>;
+  modelUsage: ModelUsageTally;
+  seenMessages: Map<string, { taskNumber: number; call: ModelCall }>;
+  /** Subagent calls that older Claude Code versions wrote into the main transcript, by message id. */
+  sidechainCalls: Map<string, ModelCall>;
   openStepByToolUseId: Map<string, { taskNumber: number; stepIdx: number }>;
   syntheticMsgSeq: number;
-}
-
-function emptyTokenBreakdown(): LocalSessionTokenBreakdown {
-  return {
-    newInputTokens: 0,
-    cacheReadTokens: 0,
-    cacheWriteTokens: 0,
-    outputTokens: 0,
-    totalModelTokens: 0,
-  };
-}
-
-function toNonNegInt(value: unknown): number {
-  const num = Number(value);
-  return Number.isFinite(num) && num > 0 ? Math.round(num) : 0;
-}
-
-function addTokensMutable(
-  target: LocalSessionTokenBreakdown,
-  delta: LocalSessionTokenBreakdown,
-  sign: 1 | -1 = 1,
-): void {
-  target.newInputTokens = Math.max(0, target.newInputTokens + sign * delta.newInputTokens);
-  target.cacheReadTokens = Math.max(0, target.cacheReadTokens + sign * delta.cacheReadTokens);
-  target.cacheWriteTokens = Math.max(0, target.cacheWriteTokens + sign * delta.cacheWriteTokens);
-  target.outputTokens = Math.max(0, target.outputTokens + sign * delta.outputTokens);
-  target.totalModelTokens =
-    target.newInputTokens +
-    target.cacheReadTokens +
-    target.cacheWriteTokens +
-    target.outputTokens;
 }
 
 function recordTaskEventTimestamp(task: MutableTask, tsMs: number): void {
@@ -154,17 +144,98 @@ function createFreshAccumulator(
     lastContextWindowTokens: 0,
     tokens: emptyTokenBreakdown(),
     tasks: [],
+    modelUsage: new ModelUsageTally(),
     seenMessages: new Map(),
+    sidechainCalls: new Map(),
     openStepByToolUseId: new Map(),
     syntheticMsgSeq: 0,
   };
 }
 
+/** The model call an assistant entry belongs to, or null when no model was asked. */
+function readModelCall(entry: Record<string, unknown>, redactor: SecretRedactor): ModelCall | null {
+  const msg = asRecord(entry.message);
+  const usage = asRecord(msg?.usage);
+  if (!msg || !usage || entry.isApiErrorMessage === true) {
+    return null;
+  }
+  if (typeof msg.model === 'string' && msg.model.startsWith('<synthetic')) {
+    return null;
+  }
+  const tokens = emptyTokenBreakdown();
+  addTokensMutable(tokens, {
+    newInputTokens: toNonNegInt(usage.input_tokens),
+    cacheReadTokens: toNonNegInt(usage.cache_read_input_tokens),
+    cacheWriteTokens: toNonNegInt(usage.cache_creation_input_tokens),
+    outputTokens: toNonNegInt(usage.output_tokens),
+    totalModelTokens: 0,
+  });
+  if (tokens.totalModelTokens === 0) {
+    return null;
+  }
+  return {
+    model: sanitizeIdentifierOrPath(msg.model, redactor, 128),
+    effort: parseEffort(entry.effort),
+    tokens,
+    hourCacheWriteTokens: toNonNegInt(asRecord(usage.cache_creation)?.ephemeral_1h_input_tokens),
+    isFast: usage.speed === 'fast',
+  };
+}
+
+function messageId(entry: Record<string, unknown>): string | null {
+  const id = asRecord(entry.message)?.id;
+  return typeof id === 'string' && id.trim() ? id.trim() : null;
+}
+
+/** Newer Claude Code versions keep each subagent in `<session id>/subagents/*.jsonl`. */
+function listSubagentFiles(transcriptPath: string): string[] {
+  const sessionId = basename(transcriptPath, '.jsonl');
+  if (sessionId === '.' || sessionId === '..') {
+    return [];
+  }
+  const sessionDir = join(dirname(transcriptPath), sessionId);
+  const subagentsDir = join(sessionDir, 'subagents');
+  if (!isRealDirectory(sessionDir) || !isRealDirectory(subagentsDir)) {
+    return [];
+  }
+  try {
+    return readdirSync(subagentsDir, { withFileTypes: true })
+      .filter((entry) => entry.isFile() && entry.name.endsWith('.jsonl'))
+      .map((entry) => join(subagentsDir, entry.name))
+      .sort()
+      .slice(0, MAX_SUBAGENT_FILES_PER_SESSION);
+  } catch {
+    return [];
+  }
+}
+
+function applySubagentLine(
+  acc: SubagentTranscript,
+  line: string,
+  filePath: string,
+  redactor: SecretRedactor,
+): void {
+  // Tool results are most of these files, and only model calls are counted here.
+  if (!line.includes('"usage"') || !line.includes('"assistant"')) {
+    return;
+  }
+  const entry = asRecord(JSON.parse(line));
+  if (entry?.type !== 'assistant') {
+    return;
+  }
+  const call = readModelCall(entry, redactor);
+  if (call) {
+    acc.calls.set(messageId(entry) ?? `${filePath}#${acc.calls.size}`, call);
+  }
+}
+
 export class ClaudeSessionIndex {
   private readonly byFile = new Map<string, ClaudeTranscriptAccumulator>();
+  private readonly subagentsByFile = new Map<string, SubagentTranscript>();
 
   public clear(): void {
     this.byFile.clear();
+    this.subagentsByFile.clear();
   }
 
   /**
@@ -267,6 +338,7 @@ export class ClaudeSessionIndex {
 
     const matchedCliSessionIds = new Set<string>();
     const transcriptActivityMs = new Map<string, number>();
+    const activeSubagentPaths = new Set<string>();
 
     for (const item of activeSlice) {
       yield;
@@ -320,13 +392,43 @@ export class ClaudeSessionIndex {
         continue;
       }
 
-      const detail = this.materializeDetail(acc, desktopMeta, options.knownServers, nowMs);
+      const subagentUsage = new ModelUsageTally();
+      const countedCalls = new Map<string, ModelCall>();
+      subagentUsage.addOnce(acc.sidechainCalls, countedCalls);
+      for (const filePath of listSubagentFiles(item.filePath)) {
+        yield;
+        activeSubagentPaths.add(filePath);
+        const subagent = yield* ingestJsonlFile<SubagentTranscript>({
+          filePath,
+          byFile: this.subagentsByFile,
+          createFresh: () => ({ calls: new Map() }),
+          applyLine: (target, line) =>
+            applySubagentLine(target, line, filePath, options.redactor),
+        });
+        if (subagent) {
+          subagentUsage.addOnce(subagent.calls, countedCalls);
+        }
+      }
+
+      const detail = this.materializeDetail(
+        acc,
+        subagentUsage,
+        desktopMeta,
+        options.knownServers,
+        nowMs,
+      );
       // Copied transcripts share one session id; keep the copy with the latest activity. Not by
       // `lastActivityAt`, which the desktop app's own record can make equal for both.
       const activityMs = acc.lastActivityAtMs || acc.startedAtMs;
       if (activityMs > (transcriptActivityMs.get(detail.id) ?? Number.NEGATIVE_INFINITY)) {
         transcriptActivityMs.set(detail.id, activityMs);
         detailsById.set(detail.id, detail);
+      }
+    }
+
+    for (const cachedPath of Array.from(this.subagentsByFile.keys())) {
+      if (!activeSubagentPaths.has(cachedPath)) {
+        this.subagentsByFile.delete(cachedPath);
       }
     }
 
@@ -372,6 +474,7 @@ export class ClaudeSessionIndex {
         blockedCount: 0,
         redactionCount: 0,
         tasks: [],
+        modelUsage: [],
       });
     }
 
@@ -581,7 +684,15 @@ export class ClaudeSessionIndex {
     }
 
     if (entryType === 'assistant') {
-      if (obj.isSidechain === true || obj.isApiErrorMessage === true) {
+      if (obj.isApiErrorMessage === true) {
+        return;
+      }
+      const call = readModelCall(obj, redactor);
+      const callId = messageId(obj) ?? `synthetic-${(acc.syntheticMsgSeq += 1)}`;
+      if (obj.isSidechain === true) {
+        if (call) {
+          acc.sidechainCalls.set(callId, call);
+        }
         return;
       }
       const msg =
@@ -607,40 +718,21 @@ export class ClaudeSessionIndex {
       }
       recordTaskEventTimestamp(currentTask, tsMs);
 
-      const usage =
-        msg.usage && typeof msg.usage === 'object' && !Array.isArray(msg.usage)
-          ? (msg.usage as Record<string, unknown>)
-          : undefined;
-      if (usage) {
-        const msgId =
-          typeof msg.id === 'string' && msg.id.trim()
-            ? msg.id.trim()
-            : `synthetic-${(acc.syntheticMsgSeq += 1)}`;
-        const nextTokens: LocalSessionTokenBreakdown = {
-          newInputTokens: toNonNegInt(usage.input_tokens),
-          cacheReadTokens: toNonNegInt(usage.cache_read_input_tokens),
-          cacheWriteTokens: toNonNegInt(usage.cache_creation_input_tokens),
-          outputTokens: toNonNegInt(usage.output_tokens),
-          totalModelTokens: 0,
-        };
-        nextTokens.totalModelTokens =
-          nextTokens.newInputTokens +
-          nextTokens.cacheReadTokens +
-          nextTokens.cacheWriteTokens +
-          nextTokens.outputTokens;
-
+      if (call) {
+        const { tokens } = call;
         const callPromptContext =
-          nextTokens.newInputTokens + nextTokens.cacheReadTokens + nextTokens.cacheWriteTokens;
+          tokens.newInputTokens + tokens.cacheReadTokens + tokens.cacheWriteTokens;
         if (callPromptContext > 0) {
           acc.lastContextWindowTokens = callPromptContext;
         }
 
-        const prevEntry = acc.seenMessages.get(msgId);
+        const prevEntry = acc.seenMessages.get(callId);
         if (prevEntry) {
-          addTokensMutable(acc.tokens, prevEntry.tokens, -1);
+          acc.modelUsage.add(prevEntry.call, -1);
+          addTokensMutable(acc.tokens, prevEntry.call.tokens, -1);
           const ownerTask = acc.tasks.find((t) => t.taskNumber === prevEntry.taskNumber);
           if (ownerTask) {
-            addTokensMutable(ownerTask.tokens, prevEntry.tokens, -1);
+            addTokensMutable(ownerTask.tokens, prevEntry.call.tokens, -1);
           }
         } else if (acc.seenMessages.size >= MAX_SEEN_MESSAGE_IDS) {
           const oldestKey = acc.seenMessages.keys().next().value;
@@ -650,12 +742,13 @@ export class ClaudeSessionIndex {
         }
 
         const targetTaskNumber = prevEntry?.taskNumber ?? currentTask.taskNumber;
-        acc.seenMessages.set(msgId, { taskNumber: targetTaskNumber, tokens: nextTokens });
-        addTokensMutable(acc.tokens, nextTokens, 1);
+        acc.seenMessages.set(callId, { taskNumber: targetTaskNumber, call });
+        acc.modelUsage.add(call);
+        addTokensMutable(acc.tokens, tokens, 1);
         // The task is gone once a long session drops its oldest ones; its tokens go to no other task.
         const targetTask = acc.tasks.find((t) => t.taskNumber === targetTaskNumber);
         if (targetTask) {
-          addTokensMutable(targetTask.tokens, nextTokens, 1);
+          addTokensMutable(targetTask.tokens, tokens, 1);
         }
       }
 
@@ -776,6 +869,7 @@ export class ClaudeSessionIndex {
 
   private materializeDetail(
     acc: ClaudeTranscriptAccumulator,
+    subagents: ModelUsageTally,
     desktopMeta: ClaudeDesktopSessionMeta | undefined,
     knownServers: ReadonlySet<string>,
     nowMs: number,
@@ -897,7 +991,7 @@ export class ClaudeSessionIndex {
       workingDurationMs: acc.completedTurnsDurationMs + openTurnLiveElapsedMs,
       currentTaskStartedAt,
       taskCount: Math.max(acc.totalTaskCount, desktopMeta?.completedTurns ?? 0),
-      tokens: { ...acc.tokens },
+      tokens: sumTokens(acc.tokens, [subagents]),
       lastContextWindowTokens: acc.lastContextWindowTokens,
       tokensAvailable: true,
       mcpCallCount: totalMcpCalls,
@@ -906,6 +1000,7 @@ export class ClaudeSessionIndex {
       blockedCount: 0,
       redactionCount: 0,
       tasks: materializedTasks,
+      modelUsage: summarizeModelUsage(acc.modelUsage, [subagents]),
     };
   }
 }

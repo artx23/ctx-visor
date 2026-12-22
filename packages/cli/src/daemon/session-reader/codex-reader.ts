@@ -87,6 +87,8 @@ interface CodexRolloutAccumulator {
   threadId: string;
   /** Set for a thread that another thread started: a subagent or an automatic review. */
   parentThreadId: string | null;
+  /** Entries of such a thread before this one are copies from an earlier thread. */
+  ownHistoryStart: number;
   filePath: string;
   cursor?: FileReadCursor;
   cwd: string | null;
@@ -244,6 +246,7 @@ export class CodexSessionIndex {
         createFresh: () => ({
           threadId: defaultThreadId,
           parentThreadId: null,
+          ownHistoryStart: 0,
           filePath: item.filePath,
           cwd: null,
           model: null,
@@ -413,6 +416,7 @@ export class CodexSessionIndex {
         acc.threadId = safeId;
       }
       acc.parentThreadId = sanitizeIdentifierOrPath(payload.parent_thread_id, redactor, 128);
+      acc.ownHistoryStart = toNonNegInt(payload.subagent_history_start_ordinal);
       if (!acc.cwd) {
         acc.cwd = sanitizeIdentifierOrPath(payload.cwd, redactor, 2_048);
       }
@@ -487,6 +491,7 @@ export class CodexSessionIndex {
         return;
       }
 
+      const isCopied = typeof obj.ordinal === 'number' && obj.ordinal < acc.ownHistoryStart;
       if (evtType === 'token_count' && !acc.usesPerResponseRecords) {
         const info =
           payload.info && typeof payload.info === 'object' && !Array.isArray(payload.info)
@@ -533,7 +538,8 @@ export class CodexSessionIndex {
           delta.totalModelTokens =
             delta.newInputTokens + delta.cacheReadTokens + delta.outputTokens;
 
-          if (delta.totalModelTokens > 0) {
+          // A copied total is only where the counter of this thread starts.
+          if (delta.totalModelTokens > 0 && !isCopied) {
             addTokensMutable(acc.tokens, delta, 1);
             // Codex reports the running total after every response, so each growth is one call.
             acc.modelUsage.add({ model: acc.model, effort: acc.effort, tokens: delta });

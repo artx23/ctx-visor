@@ -287,7 +287,7 @@ describe('model calls, effort and subagents of local sessions', () => {
     expect(review!.parentSessionId).toBe('codex:root');
   });
 
-  it('keeps the usage of a Codex thread from before it got a record per response', () => {
+  it('counts only the own calls of a Codex thread that starts or continues with totals', () => {
     const codexHomeDir = makeTempDir();
     const usage = (input: number, output: number) => ({
       input_tokens: input,
@@ -310,11 +310,11 @@ describe('model calls, effort and subagents of local sessions', () => {
       payload: { model, effort },
     });
     const start = codexThread('any', { model: 'gpt-5.4', effort: 'low', calls: 0 }).slice(1);
-    const thread = (id: string, lines: unknown[]) =>
+    const thread = (id: string, lines: unknown[], meta: Record<string, unknown> = {}) =>
       write(
         join(codexHomeDir, 'sessions', '2026', '12', '21', `${id}.jsonl`),
         jsonl([
-          { timestamp: TIME, type: 'session_meta', payload: { id, timestamp: TIME } },
+          { timestamp: TIME, type: 'session_meta', payload: { id, timestamp: TIME, ...meta } },
           ...start,
           ...lines,
         ]),
@@ -330,6 +330,12 @@ describe('model calls, effort and subagents of local sessions', () => {
     ]);
     // Here the running total already includes the response of the first record.
     thread('overlap', [total(50, 5), record('r1', usage(50, 5))]);
+    // A background thread starts with the total of the one before it, which is counted there.
+    const copied = { ...total(1000, 100), ordinal: 4 };
+    const meta = { parent_thread_id: 'overlap', subagent_history_start_ordinal: 5 };
+    thread('review', [copied, record('r2', usage(1050, 105)), total(1050, 105)], meta);
+    // The same without a record per response: only the growth of the total is its own.
+    thread('review-totals', [copied, { ...total(1020, 102), ordinal: 9 }], meta);
 
     const reader = openReader({ codexHomeDir });
     reader.scan();
@@ -346,8 +352,10 @@ describe('model calls, effort and subagents of local sessions', () => {
       ['gpt-5.4', 1, 'low'],
       ['gpt-5.5', 1, 'high'],
     ]);
-    expect(detail('overlap').tokens.totalModelTokens).toBe(55);
-    expect(detail('overlap').modelUsage).toMatchObject([{ callCount: 1 }]);
+    expect(detail('review').tokens.totalModelTokens).toBe(55);
+    expect(detail('review-totals').tokens.totalModelTokens).toBe(22);
+    expect(detail('overlap').tokens.totalModelTokens).toBe(55 + 55 + 22);
+    expect(detail('overlap').modelUsage).toMatchObject([{ callCount: 3, subagentCallCount: 2 }]);
   });
 
   it('counts calls of older Codex logs by the growth of the running total', () => {

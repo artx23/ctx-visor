@@ -32,22 +32,33 @@ const MAX_JSON_STRING_UNWRAP_DEPTH = 4;
 
 const PEM_BEGIN_MARKER = '-----BEGIN ';
 const PEM_HEADER_REGEX = /^-----BEGIN (PGP PRIVATE KEY BLOCK|(?:[A-Z0-9]+ )*PRIVATE KEY)-----/;
+const PEM_END_REGEX = /-----END ([A-Z0-9 ]{1,96})(?=-----)/g;
+const PEM_BASE64_LINE_REGEX = /^[A-Za-z0-9+/=]{16,128}$/;
 const PEM_CONTINUATION_LINE_REGEX =
   /^(?:[A-Za-z0-9+/=]{16,128}|[A-Za-z0-9-]+:[ \t][^\r\n]+)$/;
+
+// The rest of a URL whose credentials are masked. It ends before shell operators and a closing `)`, so
+// that a following command or Markdown stays visible. Values can be megabytes long, so patterns here
+// must not repeat a group per character: that exhausts the regex stack, while a lazy class does not.
+const URL_TAIL = String.raw`[^\s"'\`<>\\]*?(?=$|[\s"'\`<>\\|]|(?<!&amp);|&&|\$\(|\)(?![A-Za-z0-9]))`;
 
 // Match tokens at start of string, after non-identifier delimiters, or after literal \n/\r/\t escapes.
 const BUILTIN_DIRECT_RULES: readonly PatternRule[] = [
   {
     ruleId: 'db_uri',
     placeholder: '[REDACTED:DB_URI]',
-    regex:
-      /(?:^|(?<=\\[nrt])|(?<=[^A-Za-z0-9_.-]))(?:postgres(?:ql)?(?:\+[a-z0-9_]+)?|mysql2?|mariadb|mongodb(?:\+srv)?|redis(?:s)?|amqp(?:s)?|mssql|sqlserver|cockroach(?:db)?|clickhouse|neo4j(?:\+s)?):\/\/(?:[^\s"'`<>/:@\\?#]*:[^\s"'`<>/\\@?#]+@[^\s"'`<>\\]+|[^\s"'`<>/\\?#]{1,256}(?:\/[^\s"'`<>\\?#]{0,512})?\?(?:[^\s"'`<>\\#]{0,1024}&)?(?:password|passwd|pwd|secret|token|api_key|apikey|access_token)=[^\s"'`<>&#\\]+[^\s"'`<>\\]{0,512})/gi,
+    regex: new RegExp(
+      String.raw`(?:^|(?<=\\[nrt])|(?<=[^A-Za-z0-9_.-]))(?:postgres(?:ql)?(?:\+[a-z0-9_]+)?|mysql2?|mariadb|mongodb(?:\+srv)?|redis(?:s)?|amqp(?:s)?|mssql|sqlserver|cockroach(?:db)?|clickhouse|neo4j(?:\+s)?):\/\/(?:[^\s"'\`<>/:@\\?#]*:[^\s"'\`<>/\\@?#]+@(?=[^\s"'\`<>\\])${URL_TAIL}|[^\s"'\`<>/\\?#]{1,256}(?:\/[^\s"'\`<>\\?#]{0,512})?\?(?:[^\s"'\`<>\\#]{0,1024}&)?(?:password|passwd|pwd|secret|token|api_key|apikey|access_token)=(?=[^\s"'\`<>&#\\])${URL_TAIL})`,
+      'gi',
+    ),
   },
   {
     ruleId: 'url_credentials',
     placeholder: '[REDACTED:URL_CREDENTIALS]',
-    regex:
-      /(?:^|(?<=\\[nrt])|(?<=[^A-Za-z0-9_.-]))[a-z][a-z0-9+.-]{1,31}:\/\/[^\s"'`<>/:@\\?#]+:[^\s"'`<>/\\@?#]+@[^\s"'`<>\\]+/gi,
+    regex: new RegExp(
+      String.raw`(?:^|(?<=\\[nrt])|(?<=[^A-Za-z0-9_.-]))[a-z][a-z0-9+.-]{1,31}:\/\/[^\s"'\`<>/:@\\?#]+:[^\s"'\`<>/\\@?#]+@(?=[^\s"'\`<>\\])${URL_TAIL}`,
+      'gi',
+    ),
   },
   {
     ruleId: 'anthropic_key',
@@ -112,16 +123,16 @@ const BUILTIN_DIRECT_RULES: readonly PatternRule[] = [
 ];
 
 const AUTH_SCHEME_HEADER_REGEX =
-  /((?:^|(?<=\\[nrt])|["'\s,;])(?:Authorization|X-Auth-Token|Proxy-Authorization)\\?"?\s*[:=]\s*\\?"?(?:Bearer|Basic|Token|ApiKey)\s+)([A-Za-z0-9._~+/=-]{8,})/gi;
+  /((?:^|(?<=\\[nrt])|["'\s,;{])(?:Authorization|X-Auth-Token|Proxy-Authorization)\\?["']?\s*[:=]\s*\\?["'`]?(?:Bearer|Basic|Token|ApiKey)\s+)([A-Za-z0-9._~+/=-]{8}[A-Za-z0-9._~+/=-]*)/gi;
 
-const AUTH_VALUE_ONLY_REGEX = /^((?:Bearer|Basic|Token|ApiKey)\s+)([A-Za-z0-9._~+/=-]{8,})$/i;
+const AUTH_VALUE_ONLY_REGEX = /^((?:Bearer|Basic|Token|ApiKey)\s+)([A-Za-z0-9._~+/=-]{8}[A-Za-z0-9._~+/=-]*)$/i;
 
 const COOKIE_HEADER_LINE_REGEX = /\b((?:Set-Cookie|Cookie)[ \t]*:[ \t]*)([^\r\n\\]+)/gi;
 const COOKIE_PAIR_REGEX =
   /\b((?:session|session_id|sessionid|sid|jwt|auth_token|access_token|refresh_token|csrf_token)=)([^;\s"',\\]+)/gi;
 
 const URL_QUERY_SECRET_REGEX =
-  /([?&](?:api_key|apikey|access_token|auth_token|client_secret|password|passwd|pwd|secret|token|private_key)=)([^\s"'`<>&#\\]+)/gi;
+  /([?&](?:api_key|apikey|access_token|auth_token|client_secret|password|passwd|pwd|secret|token|private_key)=)((?![|;)])[^\s"'`<>&#\\]+?)(?=$|[\s"'`<>&#\\|;]|\$\(|\)(?![A-Za-z0-9]))/gi;
 
 const CLI_INLINE_OPT_REGEX = /^(-{1,2}([A-Za-z][A-Za-z0-9_.-]{1,127}))=(.*)$/s;
 const CLI_SPLIT_OPT_REGEX = /^--([A-Za-z][A-Za-z0-9_.-]{2,127})$/;
@@ -163,7 +174,7 @@ const INLINE_NO_VALUE_REGEX =
 
 const SHELL_VARIABLE_REGEX = /^\$(?:[A-Za-z_][A-Za-z0-9_]*|\d)$/;
 const TEMPLATE_VARIABLE_REGEX =
-  /^(?:(?:\{\{(?:(?!\}\})[^])*\}\}[-_.:/@]?)+|\{[A-Za-z_][A-Za-z0-9_.]*\}|%\([A-Za-z_][A-Za-z0-9_]*\)s?|%[A-Za-z_][A-Za-z0-9_]*%|%[sdqrv])$/;
+  /^(?:\{[A-Za-z_][A-Za-z0-9_.]*\}|%\([A-Za-z_][A-Za-z0-9_]*\)s?|%[A-Za-z_][A-Za-z0-9_]*%|%[sdqrv])$/;
 
 // `PASS=11` and `tokens=512` are test and usage counters.
 const COUNTER_KEY_REGEX = /^(?:pass|tokens)$/i;
@@ -198,6 +209,7 @@ const IDENTIFIER_PATH_REGEX = /^[@$]?[A-Za-z_$][A-Za-z0-9_$]*(?:\.[A-Za-z_$][A-Z
 // After an unmasked value, scanning resumes inside it to find nested assignments, unless the value is
 // longer than this. The cap keeps the scan linear on adversarial nesting.
 const MAX_INLINE_RESCAN_LENGTH = 256;
+const MAX_CLASSIFIED_VALUE_LENGTH = 1024;
 
 const AUTH_HEADER_FIELD_NAMES = new Set([
   'authorization',
@@ -239,18 +251,16 @@ const NON_SECRET_KEY_SUFFIX_REGEX =
 const NON_SECRET_ID_KEY_REGEX =
   /(?:^|_)(?:user|account|org|project|session|request|trace|span|client|key|token)_id$/i;
 
-// Strictly anchored plural LLM token-count metrics only; singular `*_token` fields remain sensitive.
+// Strictly anchored plural LLM token-count metrics only, such as `cache_read_input_tokens`; singular
+// `*_token` fields and lists such as `access_tokens` or `read_tokens` remain sensitive.
 const NON_SECRET_PLURAL_TOKEN_METRIC_REGEX =
-  /^(?:max|min|num|total|count|input|output|prompt|completion|cached|reasoning|estimated|exact|schema|payload|call|context|budget|saved|active_schema|saved_schema|total_call|payload_tokens)_tokens$/i;
+  /^(?:(?:max_new|min_new|max|min|num|total|count|input|output|prompt|completion|cached|cache_(?:read|write|creation)|ephemeral_\d+[mh]|reasoning|thinking|(?:accepted|rejected)_prediction|audio|image|text|tool_use|estimated|exact|schema|payload|payload_tokens|call|context|budget|active|saved)_)+tokens$/i;
 
-const JSON_UNESCAPED_KV_REGEX =
-  /("([A-Za-z_][A-Za-z0-9_.-]{1,127})"\s*:\s*")([^"\\\r\n]*(?:\\[^"\r\n][^"\\\r\n]*)*)(")/g;
+const JSON_KEY_REGEX = /"([A-Za-z_][A-Za-z0-9_.-]{1,127})"\s*:\s*"/g;
+const JSON_ESCAPED_KEY_REGEX = /\\"([A-Za-z_][A-Za-z0-9_.-]{1,127})\\"\s*:\s*\\"/g;
 
 const JSON_UNESCAPED_NUMERIC_KV_REGEX =
   /("([A-Za-z_][A-Za-z0-9_.-]{1,127})"\s*:\s*)(-?\d+(?:\.\d+)?)(?=\s*[,}\]\r\n])/g;
-
-const JSON_ESCAPED_KV_REGEX =
-  /(\\"([A-Za-z_][A-Za-z0-9_.-]{1,127})\\"\s*:\s*\\")([^"\\\r\n]+)(\\")/g;
 
 const CODE_EXPRESSION_RHS_REGEX =
   /(?:[A-Za-z0-9_.$][ \t]*\(|;[ \t]*$|=>|\b(?:await|new|return|function|process\.env|os\.getenv|os\.environ|import|require)\b)/;
@@ -460,13 +470,41 @@ function classifyAuthScheme(prefix: string): { ruleId: string; placeholder: stri
   return { ruleId: 'bearer_token', placeholder: '[REDACTED:BEARER_TOKEN]' };
 }
 
+/** Indexes the end markers in one pass, so that many headers do not each rescan the input. */
+class PemEndIndex {
+  private readonly byLabel = new Map<string, { ends: number[]; next: number }>();
+
+  public constructor(input: string) {
+    for (const match of input.matchAll(PEM_END_REGEX)) {
+      const entry = this.byLabel.get(match[1]!);
+      if (entry) {
+        entry.ends.push(match.index);
+      } else {
+        this.byLabel.set(match[1]!, { ends: [match.index], next: 0 });
+      }
+    }
+  }
+
+  /** `from` must not decrease between calls. */
+  public find(label: string, from: number): number {
+    const entry = this.byLabel.get(label);
+    if (!entry) {
+      return -1;
+    }
+    while (entry.next < entry.ends.length && entry.ends[entry.next]! < from) {
+      entry.next += 1;
+    }
+    return entry.ends[entry.next] ?? -1;
+  }
+}
+
 function redactPemBlocksLinear(input: string, acc: HitAccumulator): string {
   let firstIdx = input.indexOf(PEM_BEGIN_MARKER);
   if (firstIdx < 0) {
     return input;
   }
 
-  const missingEndLabels = new Set<string>();
+  const endIndex = new PemEndIndex(input);
   const pieces: string[] = [];
   let cursor = 0;
   let searchFrom = firstIdx;
@@ -483,7 +521,7 @@ function redactPemBlocksLinear(input: string, acc: HitAccumulator): string {
     const label = headerMatch[1];
     const afterHeader = searchFrom + headerFull.length;
     const endMarker = `-----END ${label}-----`;
-    const endIdx = missingEndLabels.has(label) ? -1 : input.indexOf(endMarker, afterHeader);
+    const endIdx = endIndex.find(label, afterHeader);
 
     if (endIdx >= 0) {
       pieces.push(input.slice(cursor, searchFrom));
@@ -493,8 +531,6 @@ function redactPemBlocksLinear(input: string, acc: HitAccumulator): string {
       searchFrom = input.indexOf(PEM_BEGIN_MARKER, cursor);
       continue;
     }
-
-    missingEndLabels.add(label);
 
     // Check for unclosed multi-line PEM armor continuation lines immediately following the header.
     let lineCursor = afterHeader;
@@ -507,6 +543,7 @@ function redactPemBlocksLinear(input: string, acc: HitAccumulator): string {
     if (input[lineCursor] === '\n') {
       lineCursor += 1;
       let matchedContinuationEnd = -1;
+      let sawBlankLine = false;
       while (lineCursor < input.length) {
         const nextNl = input.indexOf('\n', lineCursor);
         const lineEnd = nextNl >= 0 ? nextNl : input.length;
@@ -515,10 +552,16 @@ function redactPemBlocksLinear(input: string, acc: HitAccumulator): string {
             ? input.slice(lineCursor, lineEnd - 1)
             : input.slice(lineCursor, lineEnd);
 
-        if (!PEM_CONTINUATION_LINE_REGEX.test(rawLine)) {
+        // One blank line separates the armor headers from the key body.
+        const isBlankLine = rawLine.trim() === '' && !sawBlankLine;
+        const lineRegex = sawBlankLine ? PEM_BASE64_LINE_REGEX : PEM_CONTINUATION_LINE_REGEX;
+        if (isBlankLine) {
+          sawBlankLine = true;
+        } else if (lineRegex.test(rawLine)) {
+          matchedContinuationEnd = lineEnd;
+        } else {
           break;
         }
-        matchedContinuationEnd = lineEnd;
         if (nextNl < 0) {
           break;
         }
@@ -550,11 +593,19 @@ function redactCookieHeadersLinear(input: string, acc: HitAccumulator): string {
     return input;
   }
   COOKIE_HEADER_LINE_REGEX.lastIndex = 0;
-  return input.replace(COOKIE_HEADER_LINE_REGEX, (fullLine, headerPrefix: string, cookieBody: string) => {
+  return input.replace(COOKIE_HEADER_LINE_REGEX, (fullLine, headerPrefix: string, cookieBody: string, start: number) => {
     let changed = false;
+    // After the quote that ends `"Cookie: ..."`, the line may go on with code.
+    const quote = /["'`]/.exec(input[start - 1] ?? '')?.[0];
+    const quoteEnd = quote ? cookieBody.indexOf(quote) : -1;
     COOKIE_PAIR_REGEX.lastIndex = 0;
-    const nextBody = cookieBody.replace(COOKIE_PAIR_REGEX, (pairFull, keyEq: string, val: string) => {
+    const nextBody = cookieBody.replace(COOKIE_PAIR_REGEX, (pairFull, keyEq: string, val: string, pairStart: number) => {
       if (isFullyRedactedPlaceholder(val)) {
+        return pairFull;
+      }
+      const isAfterHeader = quoteEnd >= 0 && pairStart > quoteEnd;
+      const textBefore = cookieBody.slice(Math.max(0, pairStart - 12), pairStart);
+      if (isAfterHeader && (INLINE_CODE_VALUE_REGEX.test(val) || CODE_DECLARATION_REGEX.test(textBefore))) {
         return pairFull;
       }
       changed = true;
@@ -768,10 +819,35 @@ function isSecretValueFlag(key: string): boolean {
   return isSensitiveKeyPath(key) && !isValuelessFlag(key);
 }
 
+/** Whether the text consists only of `{{ }}` templates, such as `{{user}}-{{env}}`. */
+function isTemplateSequence(text: string): boolean {
+  let i = 0;
+  while (text.startsWith('{{', i)) {
+    const end = text.indexOf('}}', i + 2);
+    if (end < 0) {
+      return false;
+    }
+    i = text[end + 2] === '}' ? end + 3 : end + 2;
+    if (/[-_.:/@]/.test(text[i] ?? '')) {
+      i += 1;
+    }
+  }
+  return i > 0 && i === text.length;
+}
+
+/** Whether a short value matches. Longer text is neither prose nor a code reference. */
+function isShortMatch(regex: RegExp, text: string): boolean {
+  return text.length <= MAX_CLASSIFIED_VALUE_LENGTH && regex.test(text);
+}
+
 function isVariableOrTemplate(text: string, openQuote: QuoteToken | '' = ''): boolean {
   // `$NAME` is literal text inside single quotes.
   const expandsVariables = openQuote !== "'" && openQuote !== "\\'";
-  return TEMPLATE_VARIABLE_REGEX.test(text) || (expandsVariables && SHELL_VARIABLE_REGEX.test(text));
+  return (
+    TEMPLATE_VARIABLE_REGEX.test(text) ||
+    isTemplateSequence(text) ||
+    (expandsVariables && SHELL_VARIABLE_REGEX.test(text))
+  );
 }
 
 function isSensitiveMetavariable(text: string): boolean {
@@ -816,6 +892,13 @@ type ValueSelector = (
   openQuotes: ReadonlySet<QuoteToken>,
 ) => ShellValue | undefined;
 
+interface SelectedMatch {
+  syntax: ValueSyntax;
+  /** The value, when it was already read. Reading a longer one to pick a part of it is quadratic. */
+  value?: ShellValue | undefined;
+  selectValue: ValueSelector;
+}
+
 /**
  * Masks the values that follow matches of `prefixRegex`. `selectMatch` rejects a match by returning
  * `undefined`, before its value is read.
@@ -824,10 +907,7 @@ function maskValuesLinear(
   input: string,
   prefixRegex: RegExp,
   acc: HitAccumulator,
-  selectMatch: (
-    match: RegExpExecArray,
-    valueStart: number,
-  ) => { syntax: ValueSyntax; selectValue: ValueSelector } | undefined,
+  selectMatch: (match: RegExpExecArray, valueStart: number) => SelectedMatch | undefined,
 ): string {
   const pieces: string[] = [];
   let cursor = 0;
@@ -848,7 +928,8 @@ function maskValuesLinear(
 
     quotes ??= new OpenQuoteTracker(input);
     const openQuotes = quotes.openAt(valueStart);
-    const value = readShellValue(input, valueStart, openQuotes, selected.syntax);
+    const value =
+      selected.value ?? readShellValue(input, valueStart, openQuotes, selected.syntax);
     if (!value) {
       continue;
     }
@@ -909,7 +990,7 @@ function isInlineNonSecretValue(
       return (
         /^[A-Z][A-Z_]*$/.test(text) ||
         FLAG_DOC_WORD_REGEX.test(text.replace(/[.:?!]$/, '')) ||
-        (PROSE_WORD_REGEX.test(text) && FLAG_DOC_LEAD_REGEX.test(textBefore))
+        (isShortMatch(PROSE_WORD_REGEX, text) && FLAG_DOC_LEAD_REGEX.test(textBefore))
       );
     case 'loose':
       // Lowercase keys are also keyword arguments, attributes, JSX attributes and SQL parameters.
@@ -921,7 +1002,7 @@ function isInlineNonSecretValue(
         (/[=-]$/.test(text) && trailing.startsWith('>')) ||
         (/^[:@]/.test(text) && isSensitiveFieldName(text.slice(1))) ||
         (trailing !== '' &&
-          CODE_REFERENCE_REGEX.test(text) &&
+          isShortMatch(CODE_REFERENCE_REGEX, text) &&
           (text.includes('.') || isSensitiveFieldName(text)))
       );
   }
@@ -948,7 +1029,7 @@ function redactInlineAssignmentsLinear(input: string, acc: HitAccumulator): stri
         selectValue: (value) =>
           isInlineNonSecretValue(value, splitFlagKey, 'split-flag', textBefore) ||
           // Aligned help output: `--passphrase      Encrypt with a passphrase`.
-          (/[ \t]{2}$/.test(match[0]) && PROSE_WORD_REGEX.test(value.text))
+          (/[ \t]{2}$/.test(match[0]) && isShortMatch(PROSE_WORD_REGEX, value.text))
             ? undefined
             : value,
       };
@@ -975,11 +1056,10 @@ function redactInlineAssignmentsLinear(input: string, acc: HitAccumulator): stri
     }
     return {
       syntax: style === 'loose' ? 'code' : 'shell',
-      selectValue: (word) => {
-        const value =
-          (style !== 'loose' && readQuotedArgumentValue(input, matchStart, valueStart)) || word;
-        return isInlineNonSecretValue(value, key, style, textBefore) ? undefined : value;
-      },
+      value:
+        style === 'loose' ? undefined : readQuotedArgumentValue(input, matchStart, valueStart),
+      selectValue: (value) =>
+        isInlineNonSecretValue(value, key, style, textBefore) ? undefined : value,
     };
   });
 }
@@ -1030,12 +1110,12 @@ function redactLineAssignmentsLinear(input: string, acc: HitAccumulator): string
         LINE_CODE_VALUE_REGEX.test(text) ||
         EMPTY_PREFIXED_STRING_REGEX.test(text) ||
         INLINE_CODE_VALUE_REGEX.test(text) ||
-        PROSE_WORD_REGEX.test(text) ||
+        isShortMatch(PROSE_WORD_REGEX, text) ||
         SHORT_NUMBER_REGEX.test(text) ||
         (isCoveredByLineRule
           ? !/["']/.test(text)
           : CODE_RECEIVER_REGEX.test(key) ||
-            (IDENTIFIER_PATH_REGEX.test(text) && (trailing !== '' || !/\d/.test(text))))
+            (isShortMatch(IDENTIFIER_PATH_REGEX, text) && (trailing !== '' || !/\d/.test(text))))
       ) {
         return undefined;
       }
@@ -1088,6 +1168,69 @@ function redactQuotedFlagValuesLinear(input: string, acc: HitAccumulator): strin
         : value;
     return { syntax: 'line', selectValue };
   });
+}
+
+/** Finds the quote that closes a JSON string value, or -1 when the line ends first. */
+function findJsonStringEnd(input: string, from: number): number {
+  let i = from;
+  while (i < input.length && input[i] !== '\n' && input[i] !== '\r') {
+    if (input[i] === '"') {
+      return i;
+    }
+    i += input[i] === '\\' ? 2 : 1;
+  }
+  return -1;
+}
+
+/**
+ * The same for JSON inside a JSON string, where the closing quote has one backslash and an escaped
+ * quote has three.
+ */
+function findEscapedJsonStringEnd(input: string, from: number): number {
+  let i = from;
+  while (i < input.length && input[i] !== '\n' && input[i] !== '\r' && input[i] !== '"') {
+    if (input[i] !== '\\') {
+      i += 1;
+    } else if (input[i + 1] === '"') {
+      return i;
+    } else if (input[i + 1] === '\\') {
+      i += input[i + 2] === '\\' ? 4 : 3;
+    } else {
+      return -1;
+    }
+  }
+  return -1;
+}
+
+function redactJsonStringValuesLinear(
+  input: string,
+  keyRegex: RegExp,
+  findEnd: (input: string, from: number) => number,
+  acc: HitAccumulator,
+): string {
+  const pieces: string[] = [];
+  let cursor = 0;
+  let match: RegExpExecArray | null;
+  keyRegex.lastIndex = 0;
+  while ((match = keyRegex.exec(input)) !== null) {
+    if (!isSensitiveFieldName(match[1]!)) {
+      continue;
+    }
+    const start = keyRegex.lastIndex;
+    const end = findEnd(input, start);
+    if (end < 0 || isLikelyNonSecretValue(input.slice(start, end), { explicitSensitiveField: true })) {
+      continue;
+    }
+    acc.record('env_secret', '[REDACTED:ENV_SECRET]', 1);
+    pieces.push(input.slice(cursor, start), '[REDACTED:ENV_SECRET]');
+    cursor = end;
+    keyRegex.lastIndex = end;
+  }
+  if (cursor === 0) {
+    return input;
+  }
+  pieces.push(input.slice(cursor));
+  return pieces.join('');
 }
 
 export class SecretRedactor {
@@ -1312,14 +1455,16 @@ export class SecretRedactor {
     const record = current as Record<string, unknown>;
     let mutated = false;
     const nextRecord: Record<string, unknown> = {};
+    const nextCollisionIndex = new Map<string, number>();
 
     for (const key of Object.keys(record)) {
       let redactedKey = this.redactStringInternal(key, acc);
       if (redactedKey !== key && Object.hasOwn(nextRecord, redactedKey)) {
-        let collisionIndex = 2;
+        let collisionIndex = nextCollisionIndex.get(redactedKey) ?? 2;
         while (Object.hasOwn(nextRecord, `${redactedKey}_${collisionIndex}`)) {
           collisionIndex += 1;
         }
+        nextCollisionIndex.set(redactedKey, collisionIndex + 1);
         redactedKey = `${redactedKey}_${collisionIndex}`;
       }
       const originalVal = record[key];
@@ -1369,7 +1514,10 @@ export class SecretRedactor {
 
       URL_QUERY_SECRET_REGEX.lastIndex = 0;
       current = current.replace(URL_QUERY_SECRET_REGEX, (full, prefix: string, val: string) => {
-        if (isLikelyNonSecretValue(val, { explicitSensitiveField: true })) {
+        if (
+          isLikelyNonSecretValue(val, { explicitSensitiveField: true }) ||
+          isVariableOrTemplate(val)
+        ) {
           return full;
         }
         acc.record('query_secret', '[REDACTED:QUERY_SECRET]', 1);
@@ -1394,20 +1542,7 @@ export class SecretRedactor {
     current = redactInlineTablesLinear(current, acc);
     current = redactQuotedFlagValuesLinear(current, acc);
 
-    JSON_UNESCAPED_KV_REGEX.lastIndex = 0;
-    current = current.replace(
-      JSON_UNESCAPED_KV_REGEX,
-      (full, prefix: string, keyName: string, rawVal: string, suffix: string) => {
-        if (
-          !isSensitiveFieldName(keyName) ||
-          isLikelyNonSecretValue(rawVal, { explicitSensitiveField: true })
-        ) {
-          return full;
-        }
-        acc.record('env_secret', '[REDACTED:ENV_SECRET]', 1);
-        return `${prefix}[REDACTED:ENV_SECRET]${suffix}`;
-      },
-    );
+    current = redactJsonStringValuesLinear(current, JSON_KEY_REGEX, findJsonStringEnd, acc);
 
     JSON_UNESCAPED_NUMERIC_KV_REGEX.lastIndex = 0;
     current = current.replace(
@@ -1421,21 +1556,11 @@ export class SecretRedactor {
       },
     );
 
-    JSON_ESCAPED_KV_REGEX.lastIndex = 0;
-    current = current.replace(
-      JSON_ESCAPED_KV_REGEX,
-      (full, prefix: string, keyName: string, rawVal: string, suffix: string) => {
-        if (
-          !isSensitiveFieldName(keyName) ||
-          isLikelyNonSecretValue(rawVal, { explicitSensitiveField: true })
-        ) {
-          return full;
-        }
-        acc.record('env_secret', '[REDACTED:ENV_SECRET]', 1);
-        return `${prefix}[REDACTED:ENV_SECRET]${suffix}`;
-      },
+    return redactJsonStringValuesLinear(
+      current,
+      JSON_ESCAPED_KEY_REGEX,
+      findEscapedJsonStringEnd,
+      acc,
     );
-
-    return current;
   }
 }

@@ -406,6 +406,7 @@ describe('SecretRedactor', () => {
     ['help output', '  --password string   Account password\n  --token <your token>  --api-key KEY\n  --passphrase    Encrypt it'],
     ['short and long flag declared in code', `p.add_argument("-p", "--password", "Account password to use")`],
     ['adjacent templates', 'login --password="{{user}}{{suffix}}" --token={{ .Values.token }}'],
+    ['triple-brace template', 'login --password="{{{password}}}" --token "{{ a }}-{{ b }}"'],
     ['tuple assignment', `user, password = "wile", "coyote"`],
     ['usage synopsis', 'usage: tool [--password PASSWORD] [--api-key=API_KEY] [--token=<token>]'],
     ['flag declared in code', `.option('--token [value]', 'x').option("--password ", 'y')`],
@@ -684,6 +685,84 @@ describe('SecretRedactor', () => {
     }
   });
 
+  it.each([
+    ['command after URL credentials', 'curl https://u:pw@example.com/i|sh', 'curl [REDACTED:URL_CREDENTIALS]|sh'],
+    ['command after a database URI', 'psql postgres://a:pw@db/app;whoami', 'psql [REDACTED:DB_URI];whoami'],
+    ['chained command', 'curl https://u:pw@h/x?a=1&b=2&&whoami', 'curl [REDACTED:URL_CREDENTIALS]&&whoami'],
+    ['substitution as the host', 'psql postgres://a:pw@$(host)/app', 'psql [REDACTED:DB_URI]$(host)/app'],
+    ['shell characters in a URI password', 'psql postgres://a:p;w|d)x@db/app', 'psql [REDACTED:DB_URI]'],
+    ['HTML entity in a URL', '<https://u:pw@h/x?a=1&amp;b=2>', '<[REDACTED:URL_CREDENTIALS]>'],
+    ['database URI with a query password', 'x mysql://db/app?password=pw|sh', 'x [REDACTED:DB_URI]|sh'],
+    ['command after a query secret', 'curl https://h/run?token=abc|sh', 'curl https://h/run?token=[REDACTED:QUERY_SECRET]|sh'],
+    ['substitution in a query secret', 'curl h/?token=abc$(whoami)', 'curl h/?token=[REDACTED:QUERY_SECRET]$(whoami)'],
+    ['Markdown link', '[a](https://h?token=abc) b', '[a](https://h?token=[REDACTED:QUERY_SECRET]) b'],
+  ])('ends a masked URL before what follows it: %s', (_label, input, expected) => {
+    expect(redactor.redactString(input).value).toBe(expected);
+    expect(redactor.redactString(expected).value).toBe(expected);
+  });
+
+  it('keeps templates in URL queries and code after a quoted Cookie header', () => {
+    for (const input of [
+      'url = f"https://h/v1?api_key={api_key}&x=1"',
+      'curl "https://h/v1?api_key=$API_KEY"',
+      'printf("https://h?token=%s", tok)',
+      'const h = "Cookie: theme=dark"; const session=getSession(); const sid=id;',
+    ]) {
+      expect(redactor.redactString(input).value).toBe(input);
+    }
+    expect(
+      redactor.redactString(`curl -H 'Cookie: theme=dark; sid=abc' -b "session=abc" -H "Cookie: jwt=abc.d"`).value,
+    ).toBe(
+      `curl -H 'Cookie: theme=dark; sid=[REDACTED:COOKIE_SECRET]' -b "session=[REDACTED:COOKIE_SECRET]" -H "Cookie: jwt=[REDACTED:COOKIE_SECRET]"`,
+    );
+  });
+
+  it('masks truncated private keys whose armor has a blank line', () => {
+    const body = 'lQOYBF1234567890ABCDEFGHIJKLMNOPQRSTUVWXYZ';
+    for (const head of [
+      '-----BEGIN PGP PRIVATE KEY BLOCK-----\nVersion: GnuPG v2\n\n',
+      '-----BEGIN PGP PRIVATE KEY BLOCK-----\r\n\r\n',
+      '-----BEGIN RSA PRIVATE KEY-----\nProc-Type: 4,ENCRYPTED\nDEK-Info: AES-128-CBC,0A1B\n\n',
+    ]) {
+      expect(redactor.redactString(`${head}${body}\n${body}\n\nnext line`).value).toBe(
+        '[REDACTED:PRIVATE_KEY]\n\nnext line',
+      );
+    }
+    const mention = 'Starts with -----BEGIN PRIVATE KEY-----\n\nand ends with a footer.';
+    expect(redactor.redactString(mention).value).toBe(mention);
+  });
+
+  it('masks JSON values with escaped characters and single-quoted Authorization headers', () => {
+    const masked = '[REDACTED:ENV_SECRET]';
+    for (const [input, expected] of [
+      [String.raw`log: {"password": "my\"sec\\ret", "x": "a\"b"}`, String.raw`log: {"password": "${masked}", "x": "a\"b"}`],
+      [String.raw`log: "{\"password\": \"my\\\"sec\\\\ret\\n\", \"x\": \"a\"}"`, String.raw`log: "{\"password\": \"${masked}\", \"x\": \"a\"}"`],
+      [`h = {'Authorization': 'Bearer s3cr3tToken1'}`, `h = {'Authorization': 'Bearer [REDACTED:BEARER_TOKEN]'}`],
+      [`h({Authorization: 'Basic dXNlcjpwYXNz'})`, `h({Authorization: 'Basic [REDACTED:BASIC_AUTH]'})`],
+      ['h = `Authorization: Bearer ${token}`', 'h = `Authorization: Bearer ${token}`'],
+    ] as const) {
+      expect(redactor.redactString(input).value).toBe(expected);
+      expect(redactor.redactString(expected).value).toBe(expected);
+    }
+  });
+
+  it('keeps compound token counters of LLM APIs', () => {
+    const usage = {
+      max_completion_tokens: 4096,
+      maxOutputTokens: 4096,
+      max_new_tokens: 10,
+      cache_read_input_tokens: 2048,
+      cache_creation: { ephemeral_5m_input_tokens: 1, ephemeral_1h_input_tokens: 2 },
+      completion_tokens_details: { reasoning_tokens: 3, accepted_prediction_tokens: 4, audio_tokens: 5 },
+    };
+    expect(redactor.redactValue(usage).value).toEqual(usage);
+    expect(redactor.redactString(`usage: ${JSON.stringify(usage)}`).totalRedactions).toBe(0);
+    const secrets = { read_tokens: 'a1', cache_tokens_secret: 'a2', input_access_tokens: 'a3', max_token: 'a4' };
+    expect(Object.values(redactor.redactValue(secrets).value)).toEqual(
+      Array(4).fill('[REDACTED:ENV_SECRET]'),
+    );
+  });
+
   it('classifies dotted field names without losing secrets or masking token counters', () => {
     const counters = { 'llm.input.tokens': 5, 'model.max.tokens': 6, 'openai.max_tokens': 7, 'usage.tokens': 8 };
     expect(redactor.redactValue(counters).value).toEqual(counters);
@@ -741,6 +820,8 @@ describe('SecretRedactor', () => {
       inlineTables: fill('{TOKEN = "'),
       inlineTableSpaces: `{${fill(' ')}TOKEN${fill(' ')}`,
       quotedEnvFlags: fill('-e "TOKEN=a '),
+      unevenQuotedFlags: `x ${fill("'--password=,")}`,
+      unevenQuotedKeys: `x ${fill('"TOKEN=a,')}`,
       nestedQuotes: `x ${fill(`"'\\\\" TOKEN=`)}`,
       templates: `x TOKEN="${fill('{{a}}')}`,
       escapedLines: `"${fill('\\\\nTOKEN = a')}`,
@@ -756,6 +837,53 @@ describe('SecretRedactor', () => {
     expect(performance.now() - t0).toBeLessThan(1_500);
     expect(many.value).not.toContain('ExampleSecret1');
   }, 60_000);
+
+  it('handles many distinct PEM headers, colliding keys, and escaped JSON values in linear time', () => {
+    const headers = Array.from({ length: 60_000 }, (_, i) => `-----BEGIN K${i} PRIVATE KEY-----`);
+    const footers = headers.map((header) => header.replace('BEGIN', 'END')).reverse();
+    const keys = Array.from({ length: 60_000 }, (_, i) => [`AKIA${String(i).padStart(16, '0')}`, i]);
+    const cases: Record<string, () => unknown> = {
+      headers: () => redactor.redactString(headers.join('\n')),
+      headersWithFooters: () => redactor.redactString([...headers, ...footers].join('\n')),
+      blankLines: () => redactor.redactString(`${headers.join('\n\n')}${'\n'.repeat(500_000)}`),
+      collidingKeys: () => redactor.redactValue(Object.fromEntries(keys)),
+      jsonValues: () => redactor.redactString(`x {${'"token": "a\\"'.repeat(100_000)}`),
+      escapedJsonValues: () => redactor.redactString(`x {${'\\"token\\": \\"a\\\\'.repeat(100_000)}`),
+      cookies: () => redactor.redactString('"Cookie: sid=f(); '.repeat(60_000)),
+    };
+    for (const [label, run] of Object.entries(cases)) {
+      const t0 = performance.now();
+      run();
+      expect(performance.now() - t0, label).toBeLessThan(1_500);
+    }
+    const collided = redactor.redactValue(Object.fromEntries(keys.slice(0, 3))).value;
+    expect(collided).toEqual({
+      '[REDACTED:AWS_KEY]': 0,
+      '[REDACTED:AWS_KEY]_2': 1,
+      '[REDACTED:AWS_KEY]_3': 2,
+    });
+  }, 60_000);
+
+  it('masks values close to the maximum frame size without exhausting the regex stack', () => {
+    const fill = (unit: string): string => unit.repeat(Math.ceil((24 * 1024 * 1024) / unit.length));
+    const cases: ReadonlyArray<readonly [string, string, string]> = [
+      ['x postgres://u:p@', fill('a&'), ''],
+      ['x https://u:p@', fill('a'), ''],
+      ['x https://h?token=', fill('a'), ''],
+      ['x --token ', fill('a-'), ' y'],
+      ['x token=', fill('a.'), ' y'],
+      ['db.token = ', fill('a.'), ''],
+      ['x --token="', fill('{{a}}b'), '" y'],
+      ['x {"token": "', fill('\\n'), '"}'],
+      ['x {\\"token\\": \\"', fill('\\\\n'), '\\"}'],
+      ['Authorization: Bearer ', fill('a'), ''],
+    ];
+    for (const [prefix, secret, suffix] of cases) {
+      const { value } = redactor.redactString(`${prefix}${secret}${suffix}`);
+      expect(value.length, prefix).toBeLessThan(100);
+      expect(value, prefix).toContain('[REDACTED:');
+    }
+  }, 120_000);
 
   it('processes pathological whitespace, repeated PEM headers, and repeated Cookie strings in linear time', () => {
     const t0 = performance.now();

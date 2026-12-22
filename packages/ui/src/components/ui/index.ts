@@ -2,8 +2,11 @@ import './kit.css';
 
 export { Badge, type BadgeProps, type BadgeTone } from './Badge';
 export { Button, type ButtonProps, type ButtonSize, type ButtonVariant } from './Button';
+export { DonutChart, formatSharePct, type DonutChartProps, type DonutSegment } from './DonutChart';
+export { Drawer, type DrawerProps } from './Drawer';
 export { EmptyState, type EmptyStateProps } from './EmptyState';
 export { ErrorBoundary, type ErrorBoundaryProps } from './ErrorBoundary';
+export { IconChip, type IconChipProps } from './IconChip';
 export { JsonViewer, type JsonViewerProps } from './JsonViewer';
 export { MetricCard, type MetricCardProps } from './MetricCard';
 export { ModalDialog, type ModalDialogProps } from './ModalDialog';

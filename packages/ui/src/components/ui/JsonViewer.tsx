@@ -1,3 +1,4 @@
+import { Check, Copy } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Button } from './Button';
 
@@ -127,16 +128,17 @@ export function JsonViewer({
   return (
     <div className="overflow-hidden rounded-lg border border-visor-border bg-visor-bg">
       <div className="flex items-center justify-between border-b border-visor-border bg-visor-elevated/60 px-3 py-1.5">
-        <span className="font-mono text-[11px] font-medium text-visor-muted">
+        <span className="text-ui font-medium text-visor-muted">
           {title ?? 'JSON Payload'}
         </span>
         <Button variant="ghost" size="xs" onClick={() => void handleCopy()}>
+          {copied ? <Check /> : <Copy />}
           {copied ? 'Copied' : 'Copy'}
         </Button>
       </div>
       <pre
         tabIndex={0}
-        className={`overflow-auto p-3 font-mono text-xs leading-relaxed text-visor-fg ${maxHeightClass}`}
+        className={`overflow-auto p-3 font-mono text-ui leading-relaxed text-visor-fg ${maxHeightClass}`}
       >
         <code>{renderedContent}</code>
       </pre>

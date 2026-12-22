@@ -6,7 +6,7 @@
 - In-stream **Secret Shield** redactor covering common provider keys, JWTs, PEM blocks, `.env`/YAML assignments, database URIs, and custom regex patterns with catastrophic-backtracking protection.
 - Fail-closed **Policy Gate** (`~/.ctx-visor/policies.json`) with live tool muting and a 35-second Human-in-the-Loop approval queue.
 - Local loopback daemon (`127.0.0.1:4820`) backed by built-in `node:sqlite` (WAL ring buffer) and exact OpenAI `o200k_base` token profiling.
-- Dark-mode **Web Studio** (`ctx-visor ui`) with Token X-Ray, Live JSON-RPC Feed, Approval Gate modal, Process Health monitor, and zero-config `ctx-visor ui --demo` mode.
+- Light/dark **Web Studio** (`ctx-visor ui`) with Token X-Ray, Live JSON-RPC Feed, Approval Gate modal, Process Health monitor, and zero-config `ctx-visor ui --demo` mode.
 - Safe, comment-preserving config discovery and patching (`ctx-visor init`, `restore`, `status`, `doctor`) for OpenAI Codex (`TOML`) and Claude Code / Cursor / Claude Desktop (`JSON`/`JSONC`) with atomic `0600` SHA-256 backups.
 
 ## `v0.2.x` — Remote MCP & Multi-Model Profiling

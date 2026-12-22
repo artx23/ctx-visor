@@ -12,7 +12,7 @@ Thank you for your interest in contributing to `ctx-visor`.
 ```text
 packages/
   cli/   Published `ctx-visor` npm package (CLI, stdio proxy, engines, daemon, config patchers)
-  ui/    Local dark-mode Web Studio (React 19, Vite, Tailwind CSS v4)
+  ui/    Local light/dark Web Studio (React 19, Vite, Tailwind CSS v4)
 ```
 
 - `packages/ui/src/components/ui/` contains reusable, domain-agnostic UI primitives. Keep MCP-specific types, labels, and state strictly inside `packages/ui/src/features/`.

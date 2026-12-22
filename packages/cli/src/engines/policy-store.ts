@@ -569,6 +569,65 @@ export function isToolDisabled(
   return false;
 }
 
+export function isServerWildcardDisabled(
+  config: PolicyConfig,
+  serverName: string,
+): boolean {
+  const cleanServer = serverName.trim();
+  if (Object.hasOwn(config.disabledTools, cleanServer)) {
+    const serverList = config.disabledTools[cleanServer];
+    if (serverList && serverList.includes('*')) {
+      return true;
+    }
+  }
+  if (Object.hasOwn(config.disabledTools, '*')) {
+    const wildcardList = config.disabledTools['*'];
+    if (wildcardList && wildcardList.includes('*')) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function setServerEnabled(
+  config: PolicyConfig,
+  serverName: string,
+  enabled: boolean,
+  options?: { clearIndividualTools?: boolean },
+): PolicyConfig {
+  const cleanServer = serverName.trim();
+  if (!cleanServer || cleanServer === '*') {
+    return config;
+  }
+  const nextDisabled = cloneDisabledTools(config.disabledTools);
+  const existing = Object.hasOwn(nextDisabled, cleanServer) ? nextDisabled[cleanServer] : undefined;
+  const current = new Set(existing ?? []);
+
+  if (enabled) {
+    if (options?.clearIndividualTools) {
+      current.clear();
+    } else {
+      current.delete('*');
+    }
+  } else {
+    current.add('*');
+  }
+
+  if (current.size > 0) {
+    const ordered = current.has('*')
+      ? ['*', ...Array.from(current).filter((item) => item !== '*')]
+      : Array.from(current);
+    defineOwnPropertySafe(nextDisabled, cleanServer, ordered);
+  } else if (Object.hasOwn(nextDisabled, cleanServer)) {
+    delete nextDisabled[cleanServer];
+  }
+
+  return {
+    ...config,
+    disabledTools: nextDisabled,
+  };
+}
+
 export function setToolEnabled(
   config: PolicyConfig,
   serverName: string,

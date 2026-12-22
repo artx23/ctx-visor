@@ -127,11 +127,12 @@ describe('SqliteStorage (WAL, metadata sanitization, and ring buffer)', () => {
     expect(sessions[0]?.args).not.toContain('PlainCliPassValue99');
     expect(JSON.stringify(sessions[0]?.args)).not.toContain('PlainInlineKey88');
 
-    // Re-activating the same session clears endedAt
+    // Re-activating the same session clears endedAt and records parentPid
     const reactivated = storage.upsertSession({
       sessionId: sessions[0]!.sessionId,
       serverName: 'postgres',
       proxyPid: process.pid,
+      parentPid: 61200,
       command: 'node',
       commandArgs: [],
       status: 'active',
@@ -139,6 +140,28 @@ describe('SqliteStorage (WAL, metadata sanitization, and ring buffer)', () => {
     });
     expect(reactivated.status).toBe('active');
     expect(reactivated.endedAt).toBeNull();
+    expect(reactivated.parentPid).toBe(61200);
+
+    storage.recordRpcEvent({
+      sessionId: reactivated.sessionId,
+      serverName: 'postgres',
+      direction: 'agent_to_server',
+      rpcId: 0,
+      method: 'initialize',
+      estimatedTokens: 30,
+      exactTokens: 28,
+      blocked: false,
+      redactionHits: [],
+      payload: {
+        jsonrpc: '2.0',
+        id: 0,
+        method: 'initialize',
+        params: {
+          clientInfo: { name: 'claude-ai', version: '0.9.3' },
+        },
+      },
+      timestamp: new Date().toISOString(),
+    });
 
     // Pass unredacted secrets in rpcId, policyDecision, and payload
     const leakedCustom = 'corp_live_AbCdEf123456';
@@ -171,6 +194,15 @@ describe('SqliteStorage (WAL, metadata sanitization, and ring buffer)', () => {
 
     expect(String(recorded.rpcId)).toContain('[REDACTED:GITHUB_TOKEN]');
     expect(recorded.policyRuleId).toContain('[REDACTED:AWS_KEY]');
+
+    const updatedSession = storage.getSession(reactivated.sessionId);
+    expect(updatedSession?.clientName).toBe('claude-ai');
+    expect(updatedSession?.clientVersion).toBe('0.9.3');
+    expect(updatedSession?.totalTokens).toBe(82);
+    expect(updatedSession?.callTokens).toBe(54);
+    expect(updatedSession?.rpcCount).toBe(2);
+    expect(updatedSession?.totalLatencyMs).toBe(14);
+    expect(updatedSession?.redactionCount).toBeGreaterThan(0);
 
     // Inspect live non-empty WAL and state.db BEFORE closing/checkpointing
     const walPath = `${dbPath}-wal`;

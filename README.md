@@ -25,7 +25,7 @@ Requires **Node.js `>= 22.5.0`** (uses built-in `node:sqlite`).
 npx ctx-visor ui --demo
 ```
 
-Launches the local dark-mode Web Studio with simulated GitHub, Postgres, and Supabase MCP traffic in an isolated temporary directory—nothing in your home directory is modified.
+Launches the local Web Studio (light or dark, following your system theme) with simulated GitHub, Postgres, and Supabase MCP traffic in an isolated temporary directory—nothing in your home directory is modified.
 
 ### 2. Discover and wrap your local MCP servers
 
@@ -76,7 +76,7 @@ AI Coding Agent (Codex CLI / Claude Code / Cursor / Claude Desktop)
                                  • node:sqlite WAL ring buffer
                                  • o200k_base token profiler
                                  • 35s Human-in-the-Loop approvals
-                                 • Dark-mode Web Studio UI
+                                 • Light/dark Web Studio UI
 ```
 
 If the local daemon is stopped or restarting, `ctx-visor wrap` never drops the agent's MCP connection—it continues enforcing `policies.json` and redacting secrets locally while reconnecting in the background.

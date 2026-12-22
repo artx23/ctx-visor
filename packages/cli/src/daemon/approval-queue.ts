@@ -37,6 +37,8 @@ interface ActiveApprovalEntry {
   onOutcome: (resolution: ApprovalResolution) => void;
 }
 
+export type ApprovalOutcomeKind = 'approved' | 'blocked' | 'timeout' | 'cancelled';
+
 export interface DaemonApprovalQueueOptions {
   maxQueueSize?: number;
   minTimeoutMs?: number;
@@ -44,7 +46,11 @@ export interface DaemonApprovalQueueOptions {
   onResolved?: (info: {
     requestId: string;
     sessionId: string;
+    serverName: string;
+    toolName: string;
+    ruleId?: string;
     approved: boolean;
+    outcome: ApprovalOutcomeKind;
     reason?: string;
     pendingCount: number;
   }) => void;
@@ -180,8 +186,12 @@ export class DaemonApprovalQueue {
     this.onResolved?.({
       requestId: entry.item.requestId,
       sessionId: entry.item.sessionId,
+      serverName: entry.item.serverName,
+      toolName: entry.item.toolName,
+      ruleId: entry.item.ruleId,
       approved: safeResolution.approved,
-      reason: safeResolution.reason,
+      outcome: safeResolution.approved ? 'approved' : 'blocked',
+      reason: safeResolution.reason ?? entry.item.reason,
       pendingCount: this.entries.size,
     });
     return true;
@@ -206,7 +216,11 @@ export class DaemonApprovalQueue {
     this.onResolved?.({
       requestId: entry.item.requestId,
       sessionId: entry.item.sessionId,
+      serverName: entry.item.serverName,
+      toolName: entry.item.toolName,
+      ruleId: entry.item.ruleId,
       approved: false,
+      outcome: 'cancelled',
       reason,
       pendingCount: this.entries.size,
     });
@@ -236,7 +250,11 @@ export class DaemonApprovalQueue {
       this.onResolved?.({
         requestId: entry.item.requestId,
         sessionId: entry.item.sessionId,
+        serverName: entry.item.serverName,
+        toolName: entry.item.toolName,
+        ruleId: entry.item.ruleId,
         approved: false,
+        outcome: 'cancelled',
         reason,
         pendingCount: this.entries.size,
       });
@@ -263,7 +281,11 @@ export class DaemonApprovalQueue {
     this.onResolved?.({
       requestId: entry.item.requestId,
       sessionId: entry.item.sessionId,
+      serverName: entry.item.serverName,
+      toolName: entry.item.toolName,
+      ruleId: entry.item.ruleId,
       approved: false,
+      outcome: 'timeout',
       reason,
       pendingCount: this.entries.size,
     });

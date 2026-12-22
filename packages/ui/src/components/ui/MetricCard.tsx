@@ -1,19 +1,21 @@
 import type { ReactNode } from 'react';
 import type { BadgeTone } from './Badge';
+import { IconChip } from './IconChip';
 
 export interface MetricCardProps {
   label: string;
   value: string | number;
   sublabel?: ReactNode;
   tone?: BadgeTone;
+  icon?: ReactNode;
 }
 
 const TONE_ACCENT_BORDER: Record<BadgeTone, string> = {
   neutral: 'border-visor-border',
-  accent: 'border-visor-accent/35',
-  ok: 'border-visor-ok/35',
-  warn: 'border-visor-warn/40',
-  danger: 'border-visor-danger/45',
+  accent: 'border-visor-accent-fill/35',
+  ok: 'border-visor-ok-fill/35',
+  warn: 'border-visor-warn-fill/40',
+  danger: 'border-visor-danger-fill/45',
 };
 
 const TONE_VALUE_COLOR: Record<BadgeTone, string> = {
@@ -24,20 +26,19 @@ const TONE_VALUE_COLOR: Record<BadgeTone, string> = {
   danger: 'text-visor-danger',
 };
 
-export function MetricCard({ label, value, sublabel, tone = 'neutral' }: MetricCardProps) {
+export function MetricCard({ label, value, sublabel, tone = 'neutral', icon }: MetricCardProps) {
   return (
     <div
-      className={`flex flex-col justify-between rounded-lg border bg-visor-surface px-3.5 py-2.5 ${TONE_ACCENT_BORDER[tone]}`}
+      className={`flex h-full items-start justify-between gap-3 rounded-lg border bg-visor-surface px-4 py-3 ${TONE_ACCENT_BORDER[tone]}`}
     >
-      <span className="font-mono text-[11px] font-medium tracking-wider text-visor-muted uppercase">
-        {label}
-      </span>
-      <div className="mt-1 flex items-baseline justify-between gap-2">
-        <span className={`font-mono text-xl font-semibold tabular-nums ${TONE_VALUE_COLOR[tone]}`}>
+      <div className="flex min-w-0 flex-col">
+        <span className="text-ui font-medium text-visor-muted">{label}</span>
+        <span className={`mt-0.5 text-2xl font-semibold tabular-nums ${TONE_VALUE_COLOR[tone]}`}>
           {value}
         </span>
-        {sublabel && <span className="font-mono text-[11px] text-visor-muted">{sublabel}</span>}
+        {sublabel && <span className="mt-0.5 text-ui text-visor-muted">{sublabel}</span>}
       </div>
+      {icon && <IconChip tone={tone}>{icon}</IconChip>}
     </div>
   );
 }

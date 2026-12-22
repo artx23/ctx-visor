@@ -1,8 +1,10 @@
+import { Ban, Check, Hand, ShieldCheck } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import {
   Badge,
   Button,
   EmptyState,
+  IconChip,
   JsonViewer,
   ModalDialog,
   ProgressBar,
@@ -159,20 +161,21 @@ export function ApprovalGateModal({
   const safeServer = active ? escapeVisualSpoofingText(active.serverName) : '';
   const safeTool = active ? escapeVisualSpoofingText(active.toolName) : '';
   const safeReason = active ? escapeVisualSpoofingText(active.reason) : '';
-  const safeRuleId = active?.ruleId ? escapeVisualSpoofingText(active.ruleId) : undefined;
 
   return (
     <ModalDialog
       open={isOpen}
+      icon={
+        <IconChip tone="warn">
+          <Hand />
+        </IconChip>
+      }
       dismissible
+      titleAs="h1"
       initialFocusRef={blockButtonRef}
       focusTriggerKey={activeRequestId}
       onDismiss={() => onMinimizeChange(true)}
-      title={
-        active
-          ? `Approval Required · ${safeServer} / ${safeTool}`
-          : 'Approval Gate'
-      }
+      title={active ? `Needs approval · ${safeServer} / ${safeTool}` : 'Needs approval'}
       subtitle={
         active ? (
           <div className="flex flex-wrap items-center gap-2 pt-0.5">
@@ -183,9 +186,8 @@ export function ApprovalGateModal({
               onExpiredChange={setActiveExpired}
             />
             {approvals.length > 1 && (
-              <Badge tone="neutral">Queue: 1 of {approvals.length}</Badge>
+              <Badge tone="neutral">1 of {approvals.length} pending</Badge>
             )}
-            {safeRuleId && <Badge tone="accent">Rule: {safeRuleId}</Badge>}
           </div>
         ) : undefined
       }
@@ -198,7 +200,7 @@ export function ApprovalGateModal({
               disabled={isSubmittingActive}
               onClick={() => onMinimizeChange(true)}
             >
-              Inspect Studio First
+              Review later
             </Button>
             <Button
               ref={blockButtonRef}
@@ -207,7 +209,8 @@ export function ApprovalGateModal({
               disabled={controlsDisabled}
               onClick={() => void handleDecision(active.requestId, false)}
             >
-              Block Tool Call
+              <Ban className="hidden sm:block" />
+              Block
             </Button>
             <Button
               variant="primary"
@@ -215,7 +218,8 @@ export function ApprovalGateModal({
               disabled={approveDisabled}
               onClick={() => void handleDecision(active.requestId, true)}
             >
-              Approve Execution
+              <Check className="hidden sm:block" />
+              Allow once
             </Button>
           </>
         ) : undefined
@@ -226,29 +230,26 @@ export function ApprovalGateModal({
           <ApprovalCountdownBar
             expiresAt={active.expiresAt}
             timeoutMs={active.timeoutMs}
-            label="Remaining approval countdown"
+            label="Remaining time before automatic block"
             active={isOpen}
           />
 
-          <div className="rounded-lg border border-visor-warn/40 bg-visor-warn/10 p-3 text-xs leading-relaxed text-visor-fg">
-            <span className="font-mono font-semibold text-visor-warn uppercase">
-              Policy Trigger:{' '}
-            </span>
+          <div className="rounded-lg border border-visor-warn-fill/40 bg-visor-warn-fill/10 p-3 text-sm leading-relaxed text-visor-fg">
+            <span className="font-semibold text-visor-warn">Why this paused: </span>
             {safeReason}
           </div>
 
           <JsonViewer
-            title="Sanitized Tool Arguments"
+            title="Arguments requested by agent"
             value={active.redactedArguments}
             maxHeightClass="max-h-[280px]"
             highlightRegex={REDACTED_PLACEHOLDER_REGEX}
             renderHighlight={renderRedactedHighlight}
           />
 
-          <p className="text-[11px] text-visor-muted">
-            Blocking or letting the timer expire returns a structured MCP{' '}
-            <code className="font-mono text-visor-fg">isError: true</code> tool result so the coding
-            agent handles the refusal cleanly without dropping the stdio connection.
+          <p className="text-ui text-visor-muted">
+            Blocking safely informs the AI agent that this action was refused without disconnecting
+            your session.
           </p>
         </div>
       )}
@@ -279,18 +280,18 @@ function ApprovalQueueCard({
   const safeReason = escapeVisualSpoofingText(item.reason);
 
   return (
-    <div className="flex flex-col gap-3 rounded-lg border border-visor-warn/45 bg-visor-surface p-4">
+    <div className="flex flex-col gap-3 rounded-lg border border-visor-warn-fill/50 bg-visor-surface p-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-2.5">
+        <div className="flex flex-wrap items-center gap-2.5">
           <ApprovalCountdownBadge
             expiresAt={item.expiresAt}
             timeoutMs={item.timeoutMs}
             active
             onExpiredChange={setExpired}
           />
-          <h2 className="font-mono text-sm font-semibold text-visor-fg">
+          <h3 className="text-base font-semibold text-visor-fg">
             {safeServer} / {safeTool}
-          </h2>
+          </h3>
         </div>
         <div className="flex items-center gap-2">
           <Button
@@ -299,7 +300,8 @@ function ApprovalQueueCard({
             disabled={!connectionLive || isSubmitting}
             onClick={() => onDecide(item.requestId, false)}
           >
-            Block Call
+            <Ban />
+            Block
           </Button>
           <Button
             variant="primary"
@@ -307,7 +309,8 @@ function ApprovalQueueCard({
             disabled={!connectionLive || isSubmitting || expired}
             onClick={() => onDecide(item.requestId, true)}
           >
-            Approve
+            <Check />
+            Allow once
           </Button>
         </div>
       </div>
@@ -319,13 +322,13 @@ function ApprovalQueueCard({
         active
       />
 
-      <p className="text-xs text-visor-muted">
-        <span className="font-mono font-semibold text-visor-warn uppercase">Reason: </span>
+      <p className="text-sm text-visor-muted">
+        <span className="font-semibold text-visor-warn">Why this paused: </span>
         {safeReason}
       </p>
 
       <JsonViewer
-        title="Sanitized Tool Arguments"
+        title="Arguments requested by agent"
         value={item.redactedArguments}
         maxHeightClass="max-h-[240px]"
         highlightRegex={REDACTED_PLACEHOLDER_REGEX}
@@ -345,8 +348,9 @@ export function ApprovalQueueView({
   if (approvals.length === 0) {
     return (
       <EmptyState
-        title="No pending approval requests"
-        description="Destructive SQL, shell mutations, and out-of-workspace path accesses intercepted by Policy Gate appear here for visual confirmation."
+        icon={<ShieldCheck />}
+        title="No pending approvals"
+        description="High-risk actions like destructive SQL or out-of-workspace file mutations pause here for your confirmation."
       />
     );
   }
@@ -369,7 +373,7 @@ export function ApprovalQueueView({
   };
 
   return (
-    <div className="flex flex-col gap-4">
+    <div className="flex flex-col gap-3">
       {approvals.map((item) => (
         <ApprovalQueueCard
           key={item.requestId}

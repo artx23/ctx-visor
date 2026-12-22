@@ -4,6 +4,7 @@ import { join, resolve } from 'node:path';
 export interface VisorPaths {
   homeDir: string;
   policiesFile: string;
+  settingsFile: string;
   stateDbFile: string;
   daemonLockFile: string;
   daemonMetaFile: string;
@@ -33,6 +34,7 @@ export function getVisorPaths(
   return {
     homeDir,
     policiesFile: join(homeDir, 'policies.json'),
+    settingsFile: join(homeDir, 'settings.json'),
     stateDbFile: join(homeDir, 'state.db'),
     daemonLockFile: join(homeDir, 'daemon.lock'),
     daemonMetaFile: join(homeDir, 'daemon.json'),

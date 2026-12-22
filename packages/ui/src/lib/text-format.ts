@@ -48,6 +48,11 @@ export function formatDurationShort(ms: number): string {
   return `${hr}h ${remMin}m`;
 }
 
+/** Local wall-clock time without milliseconds, for lists meant to be read rather than debugged. */
+export function formatClockTime(iso: string): string {
+  return formatTimeHms(iso).replace(/\.\d{3}$/, '');
+}
+
 export function formatTimeHms(iso: string): string {
   const ts = Date.parse(iso);
   if (!Number.isFinite(ts)) {

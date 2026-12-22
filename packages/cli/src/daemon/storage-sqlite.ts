@@ -5,6 +5,7 @@ import { isToolDisabled } from '../engines/policy-store.js';
 import { SecretRedactor } from '../engines/secret-redactor.js';
 import type {
   GlobalTelemetryStats,
+  ResolvedApprovalRecord,
   ServerSummaryRecord,
   SessionLifecycleStatus,
   SessionRecord,
@@ -26,6 +27,7 @@ export const DEFAULT_RING_BUFFER_MAX_BYTES = 50 * 1024 * 1024;
 export const DEFAULT_MAX_STORED_PAYLOAD_BYTES = 256 * 1024;
 const MAX_STORED_SCHEMA_BYTES = 128 * 1024;
 const MAX_STORED_SESSIONS = 500;
+const MAX_STORED_APPROVAL_DECISIONS = 200;
 const SCHEMA_USER_VERSION = 1;
 
 export interface SqliteStorageOptions {
@@ -185,6 +187,31 @@ function sanitizeAndMergeRedactionHits(
   return Array.from(merged.values());
 }
 
+function extractInitializeClientInfo(
+  payload: unknown,
+): { name: string; version?: string } | undefined {
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+    return undefined;
+  }
+  const params = (payload as Record<string, unknown>).params;
+  if (!params || typeof params !== 'object' || Array.isArray(params)) {
+    return undefined;
+  }
+  const clientInfo = (params as Record<string, unknown>).clientInfo;
+  if (!clientInfo || typeof clientInfo !== 'object' || Array.isArray(clientInfo)) {
+    return undefined;
+  }
+  const rawName = (clientInfo as Record<string, unknown>).name;
+  if (typeof rawName !== 'string' || !rawName.trim()) {
+    return undefined;
+  }
+  const rawVersion = (clientInfo as Record<string, unknown>).version;
+  return {
+    name: rawName.trim(),
+    version: typeof rawVersion === 'string' && rawVersion.trim() ? rawVersion.trim() : undefined,
+  };
+}
+
 function tightenPosixFileMode(filePath: string): void {
   if (process.platform === 'win32') {
     return;
@@ -259,7 +286,10 @@ export class SqliteStorage {
     sessionId: string;
     serverName: string;
     proxyPid: number;
+    parentPid?: number;
     childPid?: number;
+    clientName?: string;
+    clientVersion?: string;
     command: string;
     commandArgs: string[];
     cwd?: string;
@@ -276,6 +306,14 @@ export class SqliteStorage {
       input.cwd !== undefined
         ? truncateUtf8String(this.redactor.redactString(input.cwd).value, 2_048)
         : null;
+    const safeClientName =
+      input.clientName !== undefined && input.clientName.trim()
+        ? truncateUtf8String(this.redactor.redactString(input.clientName.trim()).value, 128)
+        : null;
+    const safeClientVersion =
+      input.clientVersion !== undefined && input.clientVersion.trim()
+        ? truncateUtf8String(this.redactor.redactString(input.clientVersion.trim()).value, 64)
+        : null;
     const safeStartedAt = normalizeIsoTimestamp(input.startedAt);
     const nowIso = new Date().toISOString();
     const status: SessionLifecycleStatus = input.status ?? 'active';
@@ -286,13 +324,17 @@ export class SqliteStorage {
       this.db
         .prepare(
           `INSERT INTO sessions (
-             session_id, server_name, proxy_pid, child_pid, command, args_json, cwd,
+             session_id, server_name, proxy_pid, parent_pid, child_pid,
+             client_name, client_version, command, args_json, cwd,
              status, exit_code, exit_signal, started_at, ended_at, updated_at
-           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?, ?)
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?, ?)
            ON CONFLICT(session_id) DO UPDATE SET
              server_name = excluded.server_name,
              proxy_pid = excluded.proxy_pid,
+             parent_pid = COALESCE(excluded.parent_pid, sessions.parent_pid),
              child_pid = COALESCE(excluded.child_pid, sessions.child_pid),
+             client_name = COALESCE(excluded.client_name, sessions.client_name),
+             client_version = COALESCE(excluded.client_version, sessions.client_version),
              command = excluded.command,
              args_json = excluded.args_json,
              cwd = excluded.cwd,
@@ -306,7 +348,10 @@ export class SqliteStorage {
           safeSessionId,
           safeServer,
           toNonNegativeInt(input.proxyPid),
+          input.parentPid !== undefined ? toNonNegativeInt(input.parentPid) : null,
           input.childPid !== undefined ? toNonNegativeInt(input.childPid) : null,
+          safeClientName,
+          safeClientVersion,
           safeCommand,
           JSON.stringify(safeArgs),
           safeCwd,
@@ -379,7 +424,8 @@ export class SqliteStorage {
   public listSessions(limit = 100): SessionRecord[] {
     const rows = this.db
       .prepare(
-        `SELECT * FROM sessions
+        `SELECT *
+         FROM sessions
          ORDER BY CASE WHEN status = 'active' THEN 0 ELSE 1 END ASC, updated_at DESC
          LIMIT ?`,
       )
@@ -573,6 +619,28 @@ export class SqliteStorage {
 
       insertedId = Number(insertResult.lastInsertRowid);
 
+      if (safeSessionId && safeMethod === 'initialize' && input.direction === 'agent_to_server') {
+        const clientInfo = extractInitializeClientInfo(payloadRedaction.value);
+        if (clientInfo) {
+          const safeClientName = truncateUtf8String(
+            this.redactor.redactString(clientInfo.name).value,
+            128,
+          );
+          const safeClientVer = clientInfo.version
+            ? truncateUtf8String(this.redactor.redactString(clientInfo.version).value, 64)
+            : null;
+          this.db
+            .prepare(
+              `UPDATE sessions
+               SET client_name = COALESCE(?, client_name),
+                   client_version = COALESCE(?, client_version),
+                   updated_at = ?
+               WHERE session_id = ?`,
+            )
+            .run(safeClientName, safeClientVer, safeTimestamp, safeSessionId);
+        }
+      }
+
       if (mergedHits.length > 0) {
         const hitStmt = this.db.prepare(
           `INSERT INTO redaction_hits (
@@ -592,9 +660,22 @@ export class SqliteStorage {
         }
       }
 
-      const isAgentToolCall = input.direction === 'agent_to_server' && safeMethod === 'tools/call';
-      const isToolCallTraffic = safeMethod === 'tools/call';
-      const callTokensDelta = isToolCallTraffic ? toNonNegativeInt(input.exactTokens) : 0;
+      const isAgentToolCall =
+        input.direction === 'agent_to_server' &&
+        (safeMethod === 'tools/call' ||
+          safeMethod === 'resources/read' ||
+          safeMethod === 'prompts/get');
+      const isToolCallTraffic =
+        safeMethod === 'tools/call' ||
+        safeMethod === 'resources/read' ||
+        safeMethod === 'prompts/get' ||
+        safeTool !== null;
+      const exactTokensVal = toNonNegativeInt(input.exactTokens);
+      const callTokensDelta = isToolCallTraffic ? exactTokensVal : 0;
+      const safeLatencyVal =
+        isToolCallTraffic && input.latencyMs !== undefined && Number.isFinite(input.latencyMs)
+          ? Math.max(0, Math.round(input.latencyMs))
+          : 0;
 
       this.db
         .prepare(
@@ -614,6 +695,32 @@ export class SqliteStorage {
           safeTimestamp,
           safeServer,
         );
+
+      if (safeSessionId) {
+        this.db
+          .prepare(
+            `UPDATE sessions
+             SET total_tokens = total_tokens + ?,
+                 call_tokens = call_tokens + ?,
+                 call_count = call_count + ?,
+                 rpc_count = rpc_count + 1,
+                 blocked_count = blocked_count + ?,
+                 redaction_count = redaction_count + ?,
+                 total_latency_ms = total_latency_ms + ?,
+                 updated_at = ?
+             WHERE session_id = ?`,
+          )
+          .run(
+            exactTokensVal,
+            callTokensDelta,
+            isAgentToolCall ? 1 : 0,
+            input.blocked ? 1 : 0,
+            totalRedactionCount,
+            safeLatencyVal,
+            safeTimestamp,
+            safeSessionId,
+          );
+      }
 
       if (safeTool && isToolCallTraffic) {
         this.db
@@ -813,6 +920,102 @@ export class SqliteStorage {
     });
   }
 
+  public recordApprovalDecision(input: {
+    requestId: string;
+    sessionId?: string | null;
+    serverName: string;
+    toolName: string;
+    approved: boolean;
+    outcome: 'approved' | 'blocked' | 'timeout' | 'cancelled';
+    reason?: string | null;
+    ruleId?: string | null;
+    createdAt?: string;
+  }): ResolvedApprovalRecord {
+    const safeRequestId = truncateUtf8String(this.redactor.redactString(input.requestId).value, 256);
+    const safeSessionId =
+      input.sessionId !== undefined && input.sessionId !== null
+        ? truncateUtf8String(this.redactor.redactString(input.sessionId).value, 256)
+        : null;
+    const safeServer = truncateUtf8String(this.redactor.redactString(input.serverName).value, 256);
+    const safeTool = truncateUtf8String(this.redactor.redactString(input.toolName).value, 256);
+    const safeReason =
+      input.reason !== undefined && input.reason !== null && input.reason.trim()
+        ? truncateUtf8String(this.redactor.redactString(input.reason.trim()).value, 1_024)
+        : null;
+    const safeRuleId =
+      input.ruleId !== undefined && input.ruleId !== null && input.ruleId.trim()
+        ? truncateUtf8String(this.redactor.redactString(input.ruleId.trim()).value, 256)
+        : null;
+    const safeCreatedAt = normalizeIsoTimestamp(input.createdAt);
+
+    let insertedId = 0;
+    this.runInTransaction(() => {
+      const res = this.db
+        .prepare(
+          `INSERT INTO approval_decisions (
+             request_id, session_id, server_name, tool_name,
+             approved, outcome, reason, rule_id, created_at
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .run(
+          safeRequestId,
+          safeSessionId,
+          safeServer,
+          safeTool,
+          input.approved ? 1 : 0,
+          input.outcome,
+          safeReason,
+          safeRuleId,
+          safeCreatedAt,
+        );
+      insertedId = Number(res.lastInsertRowid);
+
+      const countRow = this.db
+        .prepare('SELECT COUNT(*) AS cnt FROM approval_decisions')
+        .get() as { cnt: number };
+      const excess = Number(countRow.cnt) - MAX_STORED_APPROVAL_DECISIONS;
+      if (excess > 0) {
+        this.db
+          .prepare(
+            'DELETE FROM approval_decisions WHERE id IN (SELECT id FROM approval_decisions ORDER BY id ASC LIMIT ?)',
+          )
+          .run(excess);
+      }
+    });
+
+    return {
+      id: insertedId,
+      requestId: safeRequestId,
+      sessionId: safeSessionId,
+      serverName: safeServer,
+      toolName: safeTool,
+      approved: input.approved,
+      outcome: input.outcome,
+      reason: safeReason,
+      ruleId: safeRuleId,
+      createdAt: safeCreatedAt,
+    };
+  }
+
+  public listApprovalDecisions(limit = 50): ResolvedApprovalRecord[] {
+    const safeLimit = Math.max(1, Math.min(MAX_STORED_APPROVAL_DECISIONS, limit));
+    const rows = this.db
+      .prepare('SELECT * FROM approval_decisions ORDER BY id DESC LIMIT ?')
+      .all(safeLimit) as Array<Record<string, unknown>>;
+    return rows.map((row) => ({
+      id: Number(row.id),
+      requestId: String(row.request_id),
+      sessionId: row.session_id === null ? null : String(row.session_id),
+      serverName: String(row.server_name),
+      toolName: String(row.tool_name),
+      approved: Number(row.approved) === 1,
+      outcome: row.outcome as ResolvedApprovalRecord['outcome'],
+      reason: row.reason === null ? null : String(row.reason),
+      ruleId: row.rule_id === null ? null : String(row.rule_id),
+      createdAt: String(row.created_at),
+    }));
+  }
+
   public getGlobalStats(pendingApprovalsCount = 0): GlobalTelemetryStats {
     const activeSessionsRow = this.db
       .prepare("SELECT COUNT(*) AS cnt FROM sessions WHERE status = 'active'")
@@ -825,6 +1028,7 @@ export class SqliteStorage {
            COALESCE(SUM(active_schema_tokens), 0) AS active_schema,
            COALESCE(SUM(saved_schema_tokens), 0) AS saved_schema,
            COALESCE(SUM(total_call_tokens), 0) AS call_tokens,
+           COALESCE(SUM(total_calls), 0) AS total_calls,
            COALESCE(SUM(blocked_calls), 0) AS blocked_cnt,
            COALESCE(SUM(redacted_secrets_count), 0) AS redacted_cnt
          FROM servers`,
@@ -834,6 +1038,7 @@ export class SqliteStorage {
       active_schema: number;
       saved_schema: number;
       call_tokens: number;
+      total_calls: number;
       blocked_cnt: number;
       redacted_cnt: number;
     };
@@ -844,6 +1049,7 @@ export class SqliteStorage {
       activeSchemaTokens: Number(serversAgg.active_schema),
       savedSchemaTokens: Number(serversAgg.saved_schema),
       totalCallTokens: Number(serversAgg.call_tokens),
+      totalCallsCount: Number(serversAgg.total_calls),
       totalRpcEvents: this.eventCount,
       blockedCallsCount: Number(serversAgg.blocked_cnt),
       redactedSecretsCount: Number(serversAgg.redacted_cnt),
@@ -895,6 +1101,7 @@ export class SqliteStorage {
         total_calls INTEGER NOT NULL DEFAULT 0,
         blocked_calls INTEGER NOT NULL DEFAULT 0,
         redacted_secrets_count INTEGER NOT NULL DEFAULT 0,
+        first_seen_at TEXT,
         last_seen_at TEXT NOT NULL
       );
 
@@ -902,7 +1109,10 @@ export class SqliteStorage {
         session_id TEXT PRIMARY KEY,
         server_name TEXT NOT NULL,
         proxy_pid INTEGER NOT NULL,
+        parent_pid INTEGER,
         child_pid INTEGER,
+        client_name TEXT,
+        client_version TEXT,
         command TEXT NOT NULL,
         args_json TEXT NOT NULL,
         cwd TEXT,
@@ -911,7 +1121,14 @@ export class SqliteStorage {
         exit_signal TEXT,
         started_at TEXT NOT NULL,
         ended_at TEXT,
-        updated_at TEXT NOT NULL
+        updated_at TEXT NOT NULL,
+        total_tokens INTEGER NOT NULL DEFAULT 0,
+        call_tokens INTEGER NOT NULL DEFAULT 0,
+        call_count INTEGER NOT NULL DEFAULT 0,
+        rpc_count INTEGER NOT NULL DEFAULT 0,
+        blocked_count INTEGER NOT NULL DEFAULT 0,
+        redaction_count INTEGER NOT NULL DEFAULT 0,
+        total_latency_ms INTEGER NOT NULL DEFAULT 0
       );
 
       CREATE TABLE IF NOT EXISTS tools_catalog (
@@ -962,10 +1179,69 @@ export class SqliteStorage {
         created_at TEXT NOT NULL
       );
 
+      CREATE TABLE IF NOT EXISTS approval_decisions (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        request_id TEXT NOT NULL,
+        session_id TEXT,
+        server_name TEXT NOT NULL,
+        tool_name TEXT NOT NULL,
+        approved INTEGER NOT NULL,
+        outcome TEXT NOT NULL,
+        reason TEXT,
+        rule_id TEXT,
+        created_at TEXT NOT NULL
+      );
+
       CREATE INDEX IF NOT EXISTS idx_sessions_status ON sessions(status, updated_at DESC);
       CREATE INDEX IF NOT EXISTS idx_rpc_events_server_id ON rpc_events(server_name, id DESC);
+      CREATE INDEX IF NOT EXISTS idx_rpc_events_session_id ON rpc_events(session_id);
       CREATE INDEX IF NOT EXISTS idx_redaction_hits_event ON redaction_hits(rpc_event_id);
     `);
+
+    const serverColumns = new Set(
+      (
+        this.db.prepare('PRAGMA table_info(servers);').all() as Array<{ name: string }>
+      ).map((col) => col.name),
+    );
+    if (!serverColumns.has('first_seen_at')) {
+      this.db.exec('ALTER TABLE servers ADD COLUMN first_seen_at TEXT;');
+      this.db.exec('UPDATE servers SET first_seen_at = last_seen_at WHERE first_seen_at IS NULL;');
+    }
+
+    const sessionColumns = new Set(
+      (
+        this.db.prepare('PRAGMA table_info(sessions);').all() as Array<{ name: string }>
+      ).map((col) => col.name),
+    );
+    if (!sessionColumns.has('parent_pid')) {
+      this.db.exec('ALTER TABLE sessions ADD COLUMN parent_pid INTEGER;');
+    }
+    if (!sessionColumns.has('client_name')) {
+      this.db.exec('ALTER TABLE sessions ADD COLUMN client_name TEXT;');
+    }
+    if (!sessionColumns.has('client_version')) {
+      this.db.exec('ALTER TABLE sessions ADD COLUMN client_version TEXT;');
+    }
+    const missingCounters = [
+      'total_tokens',
+      'call_tokens',
+      'call_count',
+      'rpc_count',
+      'blocked_count',
+      'redaction_count',
+      'total_latency_ms',
+    ].filter((counterCol) => !sessionColumns.has(counterCol));
+    if (missingCounters.length > 0) {
+      // Together, because once the columns exist a backfill lost to a crash would never run again.
+      this.runInTransaction(() => {
+        for (const counterCol of missingCounters) {
+          this.db.exec(`ALTER TABLE sessions ADD COLUMN ${counterCol} INTEGER NOT NULL DEFAULT 0;`);
+        }
+        this.backfillSessionCountersFromEvents();
+      });
+    }
+
+    this.backfillSessionClientInfoFromInitEvents();
 
     const countRow = this.db.prepare('SELECT COUNT(*) AS cnt FROM rpc_events').get() as {
       cnt: number;
@@ -974,14 +1250,72 @@ export class SqliteStorage {
     this.pruneIfNeeded();
   }
 
+  private backfillSessionClientInfoFromInitEvents(): void {
+    const missing = this.db
+      .prepare('SELECT session_id FROM sessions WHERE client_name IS NULL LIMIT 500')
+      .all() as Array<{ session_id: string }>;
+    if (missing.length === 0) {
+      return;
+    }
+
+    const findInitStmt = this.db.prepare(
+      `SELECT payload_json
+       FROM rpc_events
+       WHERE session_id = ? AND method = 'initialize' AND direction = 'agent_to_server'
+       ORDER BY id DESC
+       LIMIT 1`,
+    );
+    const updateStmt = this.db.prepare(
+      'UPDATE sessions SET client_name = ?, client_version = ? WHERE session_id = ?',
+    );
+
+    this.runInTransaction(() => {
+      for (const row of missing) {
+        const initEvent = findInitStmt.get(row.session_id) as { payload_json: string } | undefined;
+        if (!initEvent) {
+          continue;
+        }
+        try {
+          const parsed: unknown = JSON.parse(initEvent.payload_json);
+          const info = extractInitializeClientInfo(parsed);
+          if (info) {
+            const safeName = truncateUtf8String(this.redactor.redactString(info.name).value, 128);
+            const safeVer = info.version
+              ? truncateUtf8String(this.redactor.redactString(info.version).value, 64)
+              : null;
+            updateStmt.run(safeName, safeVer, row.session_id);
+          }
+        } catch {
+          // Ignore unparseable historical payload.
+        }
+      }
+    });
+  }
+
+  private backfillSessionCountersFromEvents(): void {
+    this.db.exec(`
+      UPDATE sessions
+      SET
+        total_tokens = COALESCE((SELECT SUM(exact_tokens) FROM rpc_events r WHERE r.session_id = sessions.session_id), 0),
+        call_tokens = COALESCE((SELECT SUM(CASE WHEN r.method IN ('tools/call', 'resources/read', 'prompts/get') OR r.tool_name IS NOT NULL THEN r.exact_tokens ELSE 0 END) FROM rpc_events r WHERE r.session_id = sessions.session_id), 0),
+        call_count = COALESCE((SELECT SUM(CASE WHEN r.direction = 'agent_to_server' AND r.method IN ('tools/call', 'resources/read', 'prompts/get') THEN 1 ELSE 0 END) FROM rpc_events r WHERE r.session_id = sessions.session_id), 0),
+        rpc_count = COALESCE((SELECT COUNT(*) FROM rpc_events r WHERE r.session_id = sessions.session_id), 0),
+        blocked_count = COALESCE((SELECT SUM(blocked) FROM rpc_events r WHERE r.session_id = sessions.session_id), 0),
+        redaction_count = COALESCE((SELECT SUM(redaction_count) FROM rpc_events r WHERE r.session_id = sessions.session_id), 0),
+        total_latency_ms = COALESCE((SELECT SUM(CASE WHEN r.method IN ('tools/call', 'resources/read', 'prompts/get') OR r.tool_name IS NOT NULL THEN r.latency_ms ELSE 0 END) FROM rpc_events r WHERE r.session_id = sessions.session_id), 0)
+    `);
+  }
+
   private ensureServerExists(serverName: string, timestamp: string): void {
     this.db
       .prepare(
-        `INSERT INTO servers (server_name, last_seen_at)
-         VALUES (?, ?)
-         ON CONFLICT(server_name) DO UPDATE SET last_seen_at = excluded.last_seen_at`,
+        `INSERT INTO servers (server_name, first_seen_at, last_seen_at)
+         VALUES (?, ?, ?)
+         ON CONFLICT(server_name) DO UPDATE SET
+           first_seen_at = COALESCE(servers.first_seen_at, excluded.first_seen_at),
+           last_seen_at = excluded.last_seen_at`,
       )
-      .run(serverName, timestamp);
+      .run(serverName, timestamp, timestamp);
   }
 
   private recomputeServerSchemaTotals(serverName: string, timestamp: string): void {
@@ -1150,7 +1484,15 @@ export class SqliteStorage {
       sessionId: String(row.session_id),
       serverName: String(row.server_name),
       proxyPid: Number(row.proxy_pid),
+      parentPid:
+        row.parent_pid === null || row.parent_pid === undefined ? null : Number(row.parent_pid),
       childPid: row.child_pid === null ? null : Number(row.child_pid),
+      clientName:
+        row.client_name === null || row.client_name === undefined ? null : String(row.client_name),
+      clientVersion:
+        row.client_version === null || row.client_version === undefined
+          ? null
+          : String(row.client_version),
       command: String(row.command),
       args,
       cwd: row.cwd === null ? null : String(row.cwd),
@@ -1160,6 +1502,13 @@ export class SqliteStorage {
       startedAt: String(row.started_at),
       endedAt: row.ended_at === null ? null : String(row.ended_at),
       updatedAt: String(row.updated_at),
+      totalTokens: toNonNegativeInt(row.total_tokens),
+      callTokens: toNonNegativeInt(row.call_tokens),
+      callCount: toNonNegativeInt(row.call_count),
+      rpcCount: toNonNegativeInt(row.rpc_count),
+      blockedCount: toNonNegativeInt(row.blocked_count),
+      redactionCount: toNonNegativeInt(row.redaction_count),
+      totalLatencyMs: toNonNegativeInt(row.total_latency_ms),
     };
   }
 
@@ -1174,6 +1523,10 @@ export class SqliteStorage {
       totalCalls: Number(row.total_calls),
       blockedCalls: Number(row.blocked_calls),
       redactedSecretsCount: Number(row.redacted_secrets_count),
+      firstSeenAt:
+        row.first_seen_at === null || row.first_seen_at === undefined
+          ? String(row.last_seen_at)
+          : String(row.first_seen_at),
       lastSeenAt: String(row.last_seen_at),
     };
   }

@@ -2,6 +2,7 @@ import type { ReactNode } from 'react';
 
 export {
   escapeVisualSpoofingText,
+  formatClockTime,
   formatDurationShort,
   formatInteger,
   formatTimeHms,
@@ -13,7 +14,7 @@ export function renderRedactedHighlight(matchText: string, key: number): ReactNo
   return (
     <mark
       key={key}
-      className="mx-0.5 inline-block rounded border border-visor-warn/50 bg-visor-warn/15 px-1 py-0 font-mono text-[11px] font-semibold text-visor-warn"
+      className="mx-0.5 inline-block rounded border border-visor-warn-fill/50 bg-visor-warn-fill/15 px-1 py-0 font-mono text-xs font-semibold text-visor-warn"
     >
       {matchText}
     </mark>

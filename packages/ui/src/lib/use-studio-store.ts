@@ -1,8 +1,12 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type {
   DaemonToUiMessage,
   GlobalTelemetryStats,
+  LocalSessionDetail,
+  LocalSessionReaderStatus,
+  LocalSessionSummary,
   ServerSummaryRecord,
+  SessionRecord,
   StoredRpcEventRecord,
   StoredToolCatalogRecord,
   StudioSnapshot,
@@ -10,9 +14,62 @@ import type {
 
 const WS_PROTOCOL_V1 = 'ctx-visor.v1';
 const WS_AUTH_PROTOCOL_PREFIX = 'ctx-visor-auth.';
+const UI_SESSION_STORAGE_KEY = 'ctx-visor-ui-session';
 const MAX_CLIENT_EVENTS = 250;
 const MAX_CLIENT_SESSIONS = 200;
 const HEALTH_PROBE_TIMEOUT_MS = 2_500;
+
+function readPersistedUiToken(): string | null {
+  if (typeof window === 'undefined') {
+    return null;
+  }
+  try {
+    const raw = window.sessionStorage.getItem(UI_SESSION_STORAGE_KEY);
+    if (!raw) {
+      return null;
+    }
+    const parsed = JSON.parse(raw) as { uiToken?: string; expiresAt?: string };
+    if (typeof parsed.uiToken !== 'string' || !parsed.uiToken.trim()) {
+      window.sessionStorage.removeItem(UI_SESSION_STORAGE_KEY);
+      return null;
+    }
+    if (typeof parsed.expiresAt === 'string') {
+      const expMs = Date.parse(parsed.expiresAt);
+      if (Number.isFinite(expMs) && expMs <= Date.now()) {
+        window.sessionStorage.removeItem(UI_SESSION_STORAGE_KEY);
+        return null;
+      }
+    }
+    return parsed.uiToken.trim();
+  } catch {
+    return null;
+  }
+}
+
+function writePersistedUiToken(uiToken: string, expiresAt?: string): void {
+  if (typeof window === 'undefined') {
+    return;
+  }
+  try {
+    window.sessionStorage.setItem(
+      UI_SESSION_STORAGE_KEY,
+      JSON.stringify({ uiToken, expiresAt }),
+    );
+  } catch {
+    // Ignore storage quota or private-mode restrictions.
+  }
+}
+
+function clearPersistedUiToken(): void {
+  if (typeof window === 'undefined') {
+    return;
+  }
+  try {
+    window.sessionStorage.removeItem(UI_SESSION_STORAGE_KEY);
+  } catch {
+    // Ignore storage errors.
+  }
+}
 
 export type ConnectionState =
   | 'bootstrapping'
@@ -27,10 +84,24 @@ const EMPTY_STATS: GlobalTelemetryStats = {
   activeSchemaTokens: 0,
   savedSchemaTokens: 0,
   totalCallTokens: 0,
+  totalCallsCount: 0,
   totalRpcEvents: 0,
   blockedCallsCount: 0,
   redactedSecretsCount: 0,
   pendingApprovalsCount: 0,
+};
+
+const EMPTY_LOCAL_READER: LocalSessionReaderStatus = {
+  enabled: false,
+  claudeEnabled: true,
+  codexEnabled: true,
+  antigravityEnabled: true,
+  claudeDetected: false,
+  codexDetected: false,
+  antigravityDetected: false,
+  indexedSessionsCount: 0,
+  lastScannedAt: null,
+  scanProgress: null,
 };
 
 const EMPTY_SNAPSHOT: StudioSnapshot = {
@@ -43,6 +114,9 @@ const EMPTY_SNAPSHOT: StudioSnapshot = {
   tools: [],
   recentEvents: [],
   pendingApprovals: [],
+  approvalHistory: [],
+  localSessionReader: EMPTY_LOCAL_READER,
+  localSessions: [],
   policies: {
     version: 1,
     disabledTools: {},
@@ -111,6 +185,25 @@ function upsertToolList(
   return next;
 }
 
+function upsertSessionList(
+  sessions: SessionRecord[],
+  updated: SessionRecord | undefined,
+): SessionRecord[] {
+  if (!updated) {
+    return sessions;
+  }
+  const without = sessions.filter((s) => s.sessionId !== updated.sessionId);
+  const combined = [updated, ...without].sort((a, b) => {
+    const aActive = a.status === 'active' ? 0 : 1;
+    const bActive = b.status === 'active' ? 0 : 1;
+    if (aActive !== bActive) {
+      return aActive - bActive;
+    }
+    return b.updatedAt.localeCompare(a.updatedAt);
+  });
+  return combined.slice(0, MAX_CLIENT_SESSIONS);
+}
+
 function deduplicateEventsDesc(events: StoredRpcEventRecord[]): StoredRpcEventRecord[] {
   const seen = new Set<number>();
   const unique: StoredRpcEventRecord[] = [];
@@ -131,6 +224,8 @@ export interface StudioStore {
   actionError: string | null;
   clearActionError: () => void;
   feedPaused: boolean;
+  /** Events for the raw traffic feed: frozen while it is paused, unlike `snapshot.recentEvents`. */
+  feedEvents: StoredRpcEventRecord[];
   pausedEventCount: number;
   setFeedPaused: (paused: boolean) => void;
   authenticateWithBootstrapCode: (code: string) => Promise<boolean>;
@@ -138,7 +233,20 @@ export interface StudioStore {
     serverName: string,
     updates: Array<{ toolName: string; enabled: boolean }>,
   ) => Promise<boolean>;
+  toggleServer: (
+    serverName: string,
+    enabled: boolean,
+    enableAllTools?: boolean,
+  ) => Promise<boolean>;
   muteUnusedServerTools: (serverName: string) => Promise<boolean>;
+  configureLocalSessionReader: (input: {
+    enabled?: boolean;
+    claude?: boolean;
+    codex?: boolean;
+    antigravity?: boolean;
+  }) => Promise<boolean>;
+  rescanLocalSessions: () => Promise<boolean>;
+  fetchLocalSessionDetail: (sessionId: string) => Promise<LocalSessionDetail | null>;
   resolveApproval: (
     requestId: string,
     approved: boolean,
@@ -153,17 +261,14 @@ export function useStudioStore(): StudioStore {
   const [authError, setAuthError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [uiToken, setUiToken] = useState<string | null>(null);
-  const [feedPaused, setFeedPausedState] = useState(false);
-  const [pausedEventCount, setPausedEventCount] = useState(0);
+  const [frozenEvents, setFrozenEvents] = useState<StoredRpcEventRecord[] | null>(null);
 
   const authGenerationRef = useRef(0);
-  const feedPausedRef = useRef(false);
-  const pausedBufferRef = useRef<StoredRpcEventRecord[]>([]);
 
   const lockAndScrubSession = useCallback((reasonMessage: string) => {
     authGenerationRef.current += 1;
-    pausedBufferRef.current = [];
-    setPausedEventCount(0);
+    clearPersistedUiToken();
+    setFrozenEvents(null);
     setUiToken(null);
     setSnapshot(EMPTY_SNAPSHOT);
     setConnectionState('auth_required');
@@ -199,11 +304,12 @@ export function useStudioStore(): StudioStore {
         }
 
         if (res.ok) {
-          const data = (await res.json()) as { uiToken?: string };
+          const data = (await res.json()) as { uiToken?: string; expiresAt?: string };
           if (authGenerationRef.current !== currentGen) {
             return false;
           }
           if (data.uiToken) {
+            writePersistedUiToken(data.uiToken, data.expiresAt);
             setUiToken(data.uiToken);
             setConnectionState('connecting');
             return true;
@@ -230,21 +336,27 @@ export function useStudioStore(): StudioStore {
       void exchangeCode(code);
       return;
     }
+    const restoredToken = readPersistedUiToken();
+    if (restoredToken) {
+      setUiToken(restoredToken);
+      setConnectionState('connecting');
+      return;
+    }
     setConnectionState((prev) => (prev === 'bootstrapping' ? 'auth_required' : prev));
   }, [exchangeCode]);
 
-  const setFeedPaused = useCallback((paused: boolean) => {
-    feedPausedRef.current = paused;
-    setFeedPausedState(paused);
-    if (!paused && pausedBufferRef.current.length > 0) {
-      const flushed = pausedBufferRef.current.splice(0);
-      setPausedEventCount(0);
-      setSnapshot((prev) => ({
-        ...prev,
-        recentEvents: deduplicateEventsDesc([...flushed, ...prev.recentEvents]),
-      }));
+  const liveEvents = snapshot.recentEvents;
+  const setFeedPaused = useCallback(
+    (paused: boolean) => setFrozenEvents(paused ? liveEvents : null),
+    [liveEvents],
+  );
+  const pausedEventCount = useMemo(() => {
+    if (!frozenEvents) {
+      return 0;
     }
-  }, []);
+    const newestFrozenId = frozenEvents[0]?.id ?? 0;
+    return liveEvents.filter((event) => event.id > newestFrozenId).length;
+  }, [frozenEvents, liveEvents]);
 
   const handleIncomingWsMessage = useCallback(
     (msg: DaemonToUiMessage, onSnapshotApplied?: () => void) => {
@@ -252,28 +364,6 @@ export function useStudioStore(): StudioStore {
         onSnapshotApplied?.();
         const cappedSessions = msg.snapshot.sessions.slice(0, MAX_CLIENT_SESSIONS);
 
-        if (feedPausedRef.current) {
-          setSnapshot((prev) => {
-            const frozenIds = new Set(prev.recentEvents.map((e) => e.id));
-            const newIncoming = msg.snapshot.recentEvents.filter((e) => !frozenIds.has(e.id));
-            if (newIncoming.length > 0) {
-              pausedBufferRef.current = deduplicateEventsDesc([
-                ...newIncoming,
-                ...pausedBufferRef.current,
-              ]);
-              setPausedEventCount(pausedBufferRef.current.length);
-            }
-            return {
-              ...msg.snapshot,
-              sessions: cappedSessions,
-              recentEvents: prev.recentEvents.length > 0 ? prev.recentEvents : msg.snapshot.recentEvents,
-            };
-          });
-          return;
-        }
-
-        pausedBufferRef.current = [];
-        setPausedEventCount(0);
         setSnapshot({
           ...msg.snapshot,
           sessions: cappedSessions,
@@ -283,23 +373,12 @@ export function useStudioStore(): StudioStore {
       }
 
       if (msg.type === 'rpc_event_recorded') {
-        if (feedPausedRef.current) {
-          pausedBufferRef.current = deduplicateEventsDesc([msg.event, ...pausedBufferRef.current]);
-          setPausedEventCount(pausedBufferRef.current.length);
-          setSnapshot((prev) => ({
-            ...prev,
-            stats: msg.stats,
-            servers: upsertServerList(prev.servers, msg.server),
-            tools: upsertToolList(prev.tools, msg.tool),
-          }));
-          return;
-        }
-
         setSnapshot((prev) => ({
           ...prev,
           stats: msg.stats,
           servers: upsertServerList(prev.servers, msg.server),
           tools: upsertToolList(prev.tools, msg.tool),
+          sessions: upsertSessionList(prev.sessions, msg.session),
           recentEvents: deduplicateEventsDesc([msg.event, ...prev.recentEvents]),
         }));
         return;
@@ -322,19 +401,11 @@ export function useStudioStore(): StudioStore {
       }
 
       if (msg.type === 'session_updated') {
-        setSnapshot((prev) => {
-          const without = prev.sessions.filter((s) => s.sessionId !== msg.session.sessionId);
-          const combined = [msg.session, ...without].sort((a, b) => {
-            const aActive = a.status === 'active' ? 0 : 1;
-            const bActive = b.status === 'active' ? 0 : 1;
-            return aActive - bActive;
-          });
-          return {
-            ...prev,
-            stats: msg.stats,
-            sessions: combined.slice(0, MAX_CLIENT_SESSIONS),
-          };
-        });
+        setSnapshot((prev) => ({
+          ...prev,
+          stats: msg.stats,
+          sessions: upsertSessionList(prev.sessions, msg.session),
+        }));
         return;
       }
 
@@ -362,6 +433,12 @@ export function useStudioStore(): StudioStore {
         setSnapshot((prev) => ({
           ...prev,
           pendingApprovals: prev.pendingApprovals.filter((a) => a.requestId !== msg.requestId),
+          approvalHistory: msg.record
+            ? [
+                msg.record,
+                ...(prev.approvalHistory ?? []).filter((r) => r.id !== msg.record!.id),
+              ].slice(0, 50)
+            : prev.approvalHistory,
           stats: {
             ...prev.stats,
             pendingApprovalsCount: msg.pendingCount,
@@ -377,6 +454,15 @@ export function useStudioStore(): StudioStore {
           servers: msg.servers,
           tools: msg.tools,
           stats: msg.stats,
+        }));
+        return;
+      }
+
+      if (msg.type === 'local_sessions_updated') {
+        setSnapshot((prev) => ({
+          ...prev,
+          localSessionReader: msg.localSessionReader,
+          localSessions: msg.localSessions,
         }));
       }
     },
@@ -537,6 +623,21 @@ export function useStudioStore(): StudioStore {
     [callAuthedJson],
   );
 
+  const toggleServer = useCallback(
+    async (
+      serverName: string,
+      enabled: boolean,
+      enableAllTools = false,
+    ): Promise<boolean> => {
+      const outcome = await callAuthedJson('/api/servers/toggle', {
+        method: 'POST',
+        body: JSON.stringify({ serverName, enabled, enableAllTools }),
+      });
+      return outcome.ok;
+    },
+    [callAuthedJson],
+  );
+
   const muteUnusedServerTools = useCallback(
     async (serverName: string): Promise<boolean> => {
       const outcome = await callAuthedJson('/api/tools/toggle', {
@@ -546,6 +647,110 @@ export function useStudioStore(): StudioStore {
       return outcome.ok;
     },
     [callAuthedJson],
+  );
+
+  const configureLocalSessionReader = useCallback(
+    async (input: {
+      enabled?: boolean;
+      claude?: boolean;
+      codex?: boolean;
+      antigravity?: boolean;
+    }): Promise<boolean> => {
+      if (!uiToken) {
+        setActionError('Session is locked. Connect with a fresh bootstrap code first.');
+        return false;
+      }
+      const reqGen = authGenerationRef.current;
+      try {
+        const res = await fetch('/api/local-sessions/config', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${uiToken}`,
+          },
+          body: JSON.stringify(input),
+        });
+        if (authGenerationRef.current !== reqGen) {
+          return false;
+        }
+        if (res.status === 401) {
+          lockAndScrubSession('Session expired. Run "npx ctx-visor ui" for a new session code.');
+          return false;
+        }
+        if (!res.ok) {
+          setActionError(`Failed to update local session settings (HTTP ${res.status}).`);
+          return false;
+        }
+        // The new state arrives over the WebSocket, in order. This answer can be seconds old.
+        setActionError(null);
+        return true;
+      } catch {
+        if (authGenerationRef.current === reqGen) {
+          setActionError('Network request to local ctx-visor daemon failed.');
+        }
+        return false;
+      }
+    },
+    [lockAndScrubSession, uiToken],
+  );
+
+  const rescanLocalSessions = useCallback(async (): Promise<boolean> => {
+    if (!uiToken) {
+      return false;
+    }
+    const reqGen = authGenerationRef.current;
+    try {
+      const res = await fetch('/api/local-sessions/rescan', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${uiToken}`,
+        },
+        body: '{}',
+      });
+      if (authGenerationRef.current !== reqGen) {
+        return false;
+      }
+      if (res.status === 401) {
+        lockAndScrubSession('Session expired. Run "npx ctx-visor ui" for a new session code.');
+        return false;
+      }
+      if (!res.ok) {
+        return false;
+      }
+      return true;
+    } catch {
+      return false;
+    }
+  }, [uiToken]);
+
+  const fetchLocalSessionDetail = useCallback(
+    async (sessionId: string): Promise<LocalSessionDetail | null> => {
+      if (!uiToken) {
+        return null;
+      }
+      const reqGen = authGenerationRef.current;
+      try {
+        const res = await fetch(`/api/local-sessions/${encodeURIComponent(sessionId)}`, {
+          headers: { Authorization: `Bearer ${uiToken}` },
+        });
+        if (authGenerationRef.current !== reqGen) {
+          return null;
+        }
+        if (res.status === 401) {
+          lockAndScrubSession('Session expired. Run "npx ctx-visor ui" for a new session code.');
+          return null;
+        }
+        if (!res.ok) {
+          return null;
+        }
+        const data = (await res.json()) as { session?: LocalSessionDetail };
+        return authGenerationRef.current === reqGen ? (data.session ?? null) : null;
+      } catch {
+        return null;
+      }
+    },
+    [lockAndScrubSession, uiToken],
   );
 
   const resolveApproval = useCallback(
@@ -599,12 +804,17 @@ export function useStudioStore(): StudioStore {
     authError,
     actionError,
     clearActionError,
-    feedPaused,
+    feedPaused: frozenEvents !== null,
+    feedEvents: frozenEvents ?? liveEvents,
     pausedEventCount,
     setFeedPaused,
     authenticateWithBootstrapCode: exchangeCode,
     toggleServerTools,
+    toggleServer,
     muteUnusedServerTools,
+    configureLocalSessionReader,
+    rescanLocalSessions,
+    fetchLocalSessionDetail,
     resolveApproval,
     killSession,
   };

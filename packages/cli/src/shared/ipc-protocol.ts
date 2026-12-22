@@ -18,7 +18,10 @@ export interface SessionRecord {
   sessionId: string;
   serverName: string;
   proxyPid: number;
+  parentPid?: number | null;
   childPid: number | null;
+  clientName?: string | null;
+  clientVersion?: string | null;
   command: string;
   args: string[];
   cwd: string | null;
@@ -28,6 +31,13 @@ export interface SessionRecord {
   startedAt: string;
   endedAt: string | null;
   updatedAt: string;
+  totalTokens?: number;
+  callTokens?: number;
+  callCount?: number;
+  rpcCount?: number;
+  blockedCount?: number;
+  redactionCount?: number;
+  totalLatencyMs?: number;
 }
 
 export interface ServerSummaryRecord {
@@ -40,6 +50,7 @@ export interface ServerSummaryRecord {
   totalCalls: number;
   blockedCalls: number;
   redactedSecretsCount: number;
+  firstSeenAt?: string;
   lastSeenAt: string;
 }
 
@@ -93,12 +104,133 @@ export interface PendingApprovalItem {
   expiresAt: string;
 }
 
+export interface ResolvedApprovalRecord {
+  id: number;
+  requestId: string;
+  sessionId: string | null;
+  serverName: string;
+  toolName: string;
+  approved: boolean;
+  outcome: 'approved' | 'blocked' | 'timeout' | 'cancelled';
+  reason: string | null;
+  ruleId: string | null;
+  createdAt: string;
+}
+
+export type LocalSessionProvider =
+  | 'claude-desktop-code'
+  | 'claude-code'
+  | 'codex'
+  | 'antigravity';
+
+export interface LocalSessionTokenBreakdown {
+  newInputTokens: number;
+  cacheReadTokens: number;
+  cacheWriteTokens: number;
+  outputTokens: number;
+  totalModelTokens: number;
+}
+
+export interface LocalCorrelatedFirewallCall {
+  eventId: number;
+  responseEventId: number | null;
+  serverName: string;
+  toolName: string;
+  mcpTokens: number;
+  latencyMs: number | null;
+  blocked: boolean;
+  policyReason: string | null;
+  redactionCount: number;
+  redactionPlaceholders: string[];
+  createdAt: string;
+}
+
+export interface LocalTaskStep {
+  stepId: string;
+  kind: 'mcp' | 'builtin';
+  toolName: string;
+  serverName: string | null;
+  summary?: string | null;
+  startedAt: string;
+  endedAt: string | null;
+  durationMs: number | null;
+  inputTokens?: number;
+  outputTokens?: number;
+  stepTokens?: number;
+  isError: boolean;
+  firewallCall?: LocalCorrelatedFirewallCall | null;
+}
+
+export interface LocalSessionTask {
+  taskId: string;
+  taskNumber: number;
+  title: string;
+  status: 'working' | 'completed' | 'aborted';
+  startedAt: string;
+  endedAt: string | null;
+  durationMs: number;
+  tokens: LocalSessionTokenBreakdown;
+  mcpCallCount: number;
+  mcpTokens: number;
+  blockedCount: number;
+  redactionCount: number;
+  steps: LocalTaskStep[];
+}
+
+export interface LocalSessionSummary {
+  id: string;
+  provider: LocalSessionProvider;
+  providerLabel: string;
+  title: string;
+  projectName: string;
+  cwd: string | null;
+  accountId: string | null;
+  isActiveAccount: boolean;
+  model: string | null;
+  status: 'working' | 'idle';
+  isArchived: boolean;
+  startedAt: string;
+  lastActivityAt: string;
+  workingDurationMs: number;
+  currentTaskStartedAt: string | null;
+  taskCount: number;
+  tokens: LocalSessionTokenBreakdown;
+  lastContextWindowTokens?: number;
+  tokensAvailable: boolean;
+  mcpCallCount: number;
+  /** How many of `mcpCallCount` were matched to recent proxy events; `mcpTokens` covers only these. */
+  measuredMcpCallCount: number;
+  mcpTokens: number;
+  blockedCount: number;
+  redactionCount: number;
+}
+
+export interface LocalSessionDetail extends LocalSessionSummary {
+  tasks: LocalSessionTask[];
+}
+
+export interface LocalSessionReaderStatus {
+  enabled: boolean;
+  claudeEnabled: boolean;
+  codexEnabled: boolean;
+  antigravityEnabled: boolean;
+  claudeDetected: boolean;
+  codexDetected: boolean;
+  antigravityDetected: boolean;
+  indexedSessionsCount: number;
+  /** Null until the first scan has finished. */
+  lastScannedAt: string | null;
+  /** Set only while a scan takes long enough to be worth showing. No total while listing files. */
+  scanProgress: { filesStarted: number; filesTotal: number | null } | null;
+}
+
 export interface GlobalTelemetryStats {
   activeSessionsCount: number;
   serversCount: number;
   activeSchemaTokens: number;
   savedSchemaTokens: number;
   totalCallTokens: number;
+  totalCallsCount?: number;
   totalRpcEvents: number;
   blockedCallsCount: number;
   redactedSecretsCount: number;
@@ -115,6 +247,9 @@ export interface StudioSnapshot {
   tools: StoredToolCatalogRecord[];
   recentEvents: StoredRpcEventRecord[];
   pendingApprovals: PendingApprovalItem[];
+  approvalHistory?: ResolvedApprovalRecord[];
+  localSessionReader?: LocalSessionReaderStatus;
+  localSessions?: LocalSessionSummary[];
   policies: PolicyConfig;
 }
 
@@ -125,6 +260,7 @@ export type ProxyToDaemonMessage =
       sessionId: string;
       serverName: string;
       proxyPid: number;
+      parentPid?: number;
       childPid?: number;
       command: string;
       commandArgs: string[];
@@ -192,6 +328,7 @@ export type DaemonToUiMessage =
       stats: GlobalTelemetryStats;
       server?: ServerSummaryRecord;
       tool?: StoredToolCatalogRecord;
+      session?: SessionRecord;
     }
   | {
       type: 'tools_updated';
@@ -216,6 +353,7 @@ export type DaemonToUiMessage =
       approved: boolean;
       reason?: string;
       pendingCount: number;
+      record?: ResolvedApprovalRecord;
     }
   | {
       type: 'policy_updated';
@@ -223,4 +361,9 @@ export type DaemonToUiMessage =
       servers: ServerSummaryRecord[];
       tools: StoredToolCatalogRecord[];
       stats: GlobalTelemetryStats;
+    }
+  | {
+      type: 'local_sessions_updated';
+      localSessionReader: LocalSessionReaderStatus;
+      localSessions: LocalSessionSummary[];
     };

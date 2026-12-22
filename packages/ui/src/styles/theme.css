@@ -2,27 +2,242 @@
 @import "../components/ui/kit.css";
 
 @theme {
-  --color-visor-bg: #07090e;
-  --color-visor-surface: #0e121b;
-  --color-visor-elevated: #151b28;
-  --color-visor-hover: #1b2334;
-  --color-visor-border: #1f293d;
-  --color-visor-border-strong: #2d3b56;
-  --color-visor-fg: #e6edf7;
-  --color-visor-muted: #9aaac4;
-  --color-visor-subtle: #8696b0;
-  --color-visor-accent: #22d3ee;
-  --color-visor-ok: #10b981;
-  --color-visor-warn: #f59e0b;
-  --color-visor-danger: #f43f5e;
+  --color-visor-bg: var(--visor-bg);
+  --color-visor-surface: var(--visor-surface);
+  --color-visor-elevated: var(--visor-elevated);
+  --color-visor-hover: var(--visor-hover);
+  --color-visor-border: var(--visor-border);
+  --color-visor-border-strong: var(--visor-border-strong);
+  --color-visor-fg: var(--visor-fg);
+  --color-visor-muted: var(--visor-muted);
+  --color-visor-subtle: var(--visor-subtle);
+  --color-visor-accent: var(--visor-accent);
+  --color-visor-ok: var(--visor-ok);
+  --color-visor-warn: var(--visor-warn);
+  --color-visor-danger: var(--visor-danger);
+  /* Fills: bars, dots, tints and borders. Text uses the higher-contrast colors above. */
+  --color-visor-accent-fill: var(--visor-accent-fill);
+  --color-visor-ok-fill: var(--visor-ok-fill);
+  --color-visor-warn-fill: var(--visor-warn-fill);
+  --color-visor-danger-fill: var(--visor-danger-fill);
+  /* Type scale: 14px content (text-sm), 13px controls (text-ui), 12px meta (text-xs). Nothing smaller. */
+  --text-ui: 0.8125rem;
+  --text-ui--line-height: 1.25rem;
   --font-mono: "JetBrains Mono", "SF Mono", "Fira Code", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
 }
 
+/*
+ * Chart slices: validated so every pair stays distinct, also for color-blind readers.
+ * `static` because slots are picked by index at runtime, so Tailwind cannot see them being used.
+ */
+@theme static {
+  --color-visor-chart-1: var(--visor-chart-1);
+  --color-visor-chart-2: var(--visor-chart-2);
+  --color-visor-chart-3: var(--visor-chart-3);
+  --color-visor-chart-4: var(--visor-chart-4);
+  --color-visor-chart-5: var(--visor-chart-5);
+  --color-visor-chart-other: var(--visor-chart-other);
+}
+
 :root {
-  color-scheme: dark;
+  color-scheme: light dark;
+
+  --visor-bg-light: #f1f4f9;
+  --visor-surface-light: #ffffff;
+  --visor-elevated-light: #e9eef5;
+  --visor-hover-light: #dfe7f1;
+  --visor-border-light: #ccd6e4;
+  --visor-border-strong-light: #9fb0c8;
+  --visor-fg-light: #0f172a;
+  --visor-muted-light: #46546a;
+  --visor-subtle-light: #566479;
+  --visor-accent-light: #0b629c;
+  --visor-ok-light: #046c4e;
+  --visor-warn-light: #994607;
+  --visor-danger-light: #bd1239;
+  --visor-accent-fill-light: #0284c7;
+  --visor-ok-fill-light: #059669;
+  --visor-warn-fill-light: #d97706;
+  --visor-danger-fill-light: #e11d48;
+  --visor-chart-1-light: #069ff9;
+  --visor-chart-2-light: #8347e9;
+  --visor-chart-3-light: #04896a;
+  --visor-chart-4-light: #793765;
+  --visor-chart-5-light: #c28e24;
+  --visor-chart-other-light: #8493a8;
+  --visor-scrollbar-track-light: #e6ecf4;
+  --visor-scrollbar-thumb-light: #8a9bb5;
+
+  --visor-bg-dark: #12161f;
+  --visor-surface-dark: #1c2330;
+  --visor-elevated-dark: #262f3f;
+  --visor-hover-dark: #2f3a4d;
+  --visor-border-dark: #38445a;
+  --visor-border-strong-dark: #53627d;
+  --visor-fg-dark: #edf1f7;
+  --visor-muted-dark: #b4c0d3;
+  --visor-subtle-dark: #9dabc1;
+  --visor-accent-dark: #4cc9f0;
+  --visor-ok-dark: #3ddc9b;
+  --visor-warn-dark: #fbbf24;
+  --visor-danger-dark: #ff8597;
+  --visor-accent-fill-dark: #4cc9f0;
+  --visor-ok-fill-dark: #3ddc9b;
+  --visor-warn-fill-dark: #fbbf24;
+  --visor-danger-fill-dark: #ff6b81;
+  --visor-chart-1-dark: #12a3fc;
+  --visor-chart-2-dark: #864aed;
+  --visor-chart-3-dark: #067f5c;
+  --visor-chart-4-dark: #eb5bc3;
+  --visor-chart-5-dark: #c59128;
+  --visor-chart-other-dark: #77869e;
+  --visor-scrollbar-track-dark: #171d28;
+  --visor-scrollbar-thumb-dark: #5c6c88;
+
+  /* Fallback palette before @media / light-dark() resolution */
+  --visor-bg: var(--visor-bg-light);
+  --visor-surface: var(--visor-surface-light);
+  --visor-elevated: var(--visor-elevated-light);
+  --visor-hover: var(--visor-hover-light);
+  --visor-border: var(--visor-border-light);
+  --visor-border-strong: var(--visor-border-strong-light);
+  --visor-fg: var(--visor-fg-light);
+  --visor-muted: var(--visor-muted-light);
+  --visor-subtle: var(--visor-subtle-light);
+  --visor-accent: var(--visor-accent-light);
+  --visor-ok: var(--visor-ok-light);
+  --visor-warn: var(--visor-warn-light);
+  --visor-danger: var(--visor-danger-light);
+  --visor-accent-fill: var(--visor-accent-fill-light);
+  --visor-ok-fill: var(--visor-ok-fill-light);
+  --visor-warn-fill: var(--visor-warn-fill-light);
+  --visor-danger-fill: var(--visor-danger-fill-light);
+  --visor-chart-1: var(--visor-chart-1-light);
+  --visor-chart-2: var(--visor-chart-2-light);
+  --visor-chart-3: var(--visor-chart-3-light);
+  --visor-chart-4: var(--visor-chart-4-light);
+  --visor-chart-5: var(--visor-chart-5-light);
+  --visor-chart-other: var(--visor-chart-other-light);
+  --visor-scrollbar-track: var(--visor-scrollbar-track-light);
+  --visor-scrollbar-thumb: var(--visor-scrollbar-thumb-light);
+
+  @media (prefers-color-scheme: dark) {
+    --visor-bg: var(--visor-bg-dark);
+    --visor-surface: var(--visor-surface-dark);
+    --visor-elevated: var(--visor-elevated-dark);
+    --visor-hover: var(--visor-hover-dark);
+    --visor-border: var(--visor-border-dark);
+    --visor-border-strong: var(--visor-border-strong-dark);
+    --visor-fg: var(--visor-fg-dark);
+    --visor-muted: var(--visor-muted-dark);
+    --visor-subtle: var(--visor-subtle-dark);
+    --visor-accent: var(--visor-accent-dark);
+    --visor-ok: var(--visor-ok-dark);
+    --visor-warn: var(--visor-warn-dark);
+    --visor-danger: var(--visor-danger-dark);
+    --visor-accent-fill: var(--visor-accent-fill-dark);
+    --visor-ok-fill: var(--visor-ok-fill-dark);
+    --visor-warn-fill: var(--visor-warn-fill-dark);
+    --visor-danger-fill: var(--visor-danger-fill-dark);
+    --visor-chart-1: var(--visor-chart-1-dark);
+    --visor-chart-2: var(--visor-chart-2-dark);
+    --visor-chart-3: var(--visor-chart-3-dark);
+    --visor-chart-4: var(--visor-chart-4-dark);
+    --visor-chart-5: var(--visor-chart-5-dark);
+    --visor-chart-other: var(--visor-chart-other-dark);
+    --visor-scrollbar-track: var(--visor-scrollbar-track-dark);
+    --visor-scrollbar-thumb: var(--visor-scrollbar-thumb-dark);
+  }
+
+  &:has(> head > meta[name="color-scheme"][content="dark"]),
+  &[data-theme="dark"] {
+    color-scheme: dark;
+    --visor-bg: var(--visor-bg-dark);
+    --visor-surface: var(--visor-surface-dark);
+    --visor-elevated: var(--visor-elevated-dark);
+    --visor-hover: var(--visor-hover-dark);
+    --visor-border: var(--visor-border-dark);
+    --visor-border-strong: var(--visor-border-strong-dark);
+    --visor-fg: var(--visor-fg-dark);
+    --visor-muted: var(--visor-muted-dark);
+    --visor-subtle: var(--visor-subtle-dark);
+    --visor-accent: var(--visor-accent-dark);
+    --visor-ok: var(--visor-ok-dark);
+    --visor-warn: var(--visor-warn-dark);
+    --visor-danger: var(--visor-danger-dark);
+    --visor-accent-fill: var(--visor-accent-fill-dark);
+    --visor-ok-fill: var(--visor-ok-fill-dark);
+    --visor-warn-fill: var(--visor-warn-fill-dark);
+    --visor-danger-fill: var(--visor-danger-fill-dark);
+    --visor-chart-1: var(--visor-chart-1-dark);
+    --visor-chart-2: var(--visor-chart-2-dark);
+    --visor-chart-3: var(--visor-chart-3-dark);
+    --visor-chart-4: var(--visor-chart-4-dark);
+    --visor-chart-5: var(--visor-chart-5-dark);
+    --visor-chart-other: var(--visor-chart-other-dark);
+    --visor-scrollbar-track: var(--visor-scrollbar-track-dark);
+    --visor-scrollbar-thumb: var(--visor-scrollbar-thumb-dark);
+  }
+
+  &:has(> head > meta[name="color-scheme"][content="light"]),
+  &[data-theme="light"] {
+    color-scheme: light;
+    --visor-bg: var(--visor-bg-light);
+    --visor-surface: var(--visor-surface-light);
+    --visor-elevated: var(--visor-elevated-light);
+    --visor-hover: var(--visor-hover-light);
+    --visor-border: var(--visor-border-light);
+    --visor-border-strong: var(--visor-border-strong-light);
+    --visor-fg: var(--visor-fg-light);
+    --visor-muted: var(--visor-muted-light);
+    --visor-subtle: var(--visor-subtle-light);
+    --visor-accent: var(--visor-accent-light);
+    --visor-ok: var(--visor-ok-light);
+    --visor-warn: var(--visor-warn-light);
+    --visor-danger: var(--visor-danger-light);
+    --visor-accent-fill: var(--visor-accent-fill-light);
+    --visor-ok-fill: var(--visor-ok-fill-light);
+    --visor-warn-fill: var(--visor-warn-fill-light);
+    --visor-danger-fill: var(--visor-danger-fill-light);
+    --visor-chart-1: var(--visor-chart-1-light);
+    --visor-chart-2: var(--visor-chart-2-light);
+    --visor-chart-3: var(--visor-chart-3-light);
+    --visor-chart-4: var(--visor-chart-4-light);
+    --visor-chart-5: var(--visor-chart-5-light);
+    --visor-chart-other: var(--visor-chart-other-light);
+    --visor-scrollbar-track: var(--visor-scrollbar-track-light);
+    --visor-scrollbar-thumb: var(--visor-scrollbar-thumb-light);
+  }
+
+  @supports (color: light-dark(white, black)) {
+    --visor-bg: light-dark(var(--visor-bg-light), var(--visor-bg-dark));
+    --visor-surface: light-dark(var(--visor-surface-light), var(--visor-surface-dark));
+    --visor-elevated: light-dark(var(--visor-elevated-light), var(--visor-elevated-dark));
+    --visor-hover: light-dark(var(--visor-hover-light), var(--visor-hover-dark));
+    --visor-border: light-dark(var(--visor-border-light), var(--visor-border-dark));
+    --visor-border-strong: light-dark(var(--visor-border-strong-light), var(--visor-border-strong-dark));
+    --visor-fg: light-dark(var(--visor-fg-light), var(--visor-fg-dark));
+    --visor-muted: light-dark(var(--visor-muted-light), var(--visor-muted-dark));
+    --visor-subtle: light-dark(var(--visor-subtle-light), var(--visor-subtle-dark));
+    --visor-accent: light-dark(var(--visor-accent-light), var(--visor-accent-dark));
+    --visor-ok: light-dark(var(--visor-ok-light), var(--visor-ok-dark));
+    --visor-warn: light-dark(var(--visor-warn-light), var(--visor-warn-dark));
+    --visor-danger: light-dark(var(--visor-danger-light), var(--visor-danger-dark));
+    --visor-accent-fill: light-dark(var(--visor-accent-fill-light), var(--visor-accent-fill-dark));
+    --visor-ok-fill: light-dark(var(--visor-ok-fill-light), var(--visor-ok-fill-dark));
+    --visor-warn-fill: light-dark(var(--visor-warn-fill-light), var(--visor-warn-fill-dark));
+    --visor-danger-fill: light-dark(var(--visor-danger-fill-light), var(--visor-danger-fill-dark));
+    --visor-chart-1: light-dark(var(--visor-chart-1-light), var(--visor-chart-1-dark));
+    --visor-chart-2: light-dark(var(--visor-chart-2-light), var(--visor-chart-2-dark));
+    --visor-chart-3: light-dark(var(--visor-chart-3-light), var(--visor-chart-3-dark));
+    --visor-chart-4: light-dark(var(--visor-chart-4-light), var(--visor-chart-4-dark));
+    --visor-chart-5: light-dark(var(--visor-chart-5-light), var(--visor-chart-5-dark));
+    --visor-chart-other: light-dark(var(--visor-chart-other-light), var(--visor-chart-other-dark));
+    --visor-scrollbar-track: light-dark(var(--visor-scrollbar-track-light), var(--visor-scrollbar-track-dark));
+    --visor-scrollbar-thumb: light-dark(var(--visor-scrollbar-thumb-light), var(--visor-scrollbar-thumb-dark));
+  }
+
   accent-color: var(--color-visor-accent);
-  --visor-scrollbar-track: #0b0f17;
-  --visor-scrollbar-thumb: #4b5d7a;
   scrollbar-color: var(--visor-scrollbar-thumb) var(--visor-scrollbar-track);
 }
 

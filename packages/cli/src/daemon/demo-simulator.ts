@@ -1,4 +1,6 @@
 import { randomUUID } from 'node:crypto';
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { WebSocket } from 'ws';
 import { isToolDisabled } from '../engines/policy-store.js';
 import type { ToolCatalogEntry } from '../proxy/stdio-proxy.js';
@@ -15,8 +17,12 @@ interface DemoServerProfile {
   serverName: string;
   command: string;
   args: string[];
+  parentPid: number;
   proxyPid: number;
   childPid: number;
+  clientName: string;
+  clientVersion: string;
+  cwd: string;
   tools: Array<{
     name: string;
     description: string;
@@ -30,8 +36,12 @@ const DEMO_SERVER_PROFILES: readonly DemoServerProfile[] = [
     serverName: 'github',
     command: 'node',
     args: ['/usr/local/lib/node_modules/@modelcontextprotocol/server-github/dist/index.js'],
+    parentPid: 41000,
     proxyPid: 41210,
     childPid: 41211,
+    clientName: 'codex-mcp-client',
+    clientVersion: '0.42.0',
+    cwd: '/workspace/checkout-service',
     tools: [
       {
         name: 'search_issues',
@@ -65,8 +75,12 @@ const DEMO_SERVER_PROFILES: readonly DemoServerProfile[] = [
     serverName: 'postgres',
     command: 'npx',
     args: ['@modelcontextprotocol/server-postgres', '--dsn', '[REDACTED:DB_URI]'],
+    parentPid: 41000,
     proxyPid: 41340,
     childPid: 41341,
+    clientName: 'codex-mcp-client',
+    clientVersion: '0.42.0',
+    cwd: '/workspace/checkout-service',
     tools: [
       {
         name: 'query_readonly',
@@ -93,8 +107,12 @@ const DEMO_SERVER_PROFILES: readonly DemoServerProfile[] = [
     serverName: 'supabase',
     command: 'node',
     args: ['/opt/mcp/supabase-mcp/dist/cli.js', '--api-key=[REDACTED:ENV_SECRET]'],
+    parentPid: 41050,
     proxyPid: 41480,
     childPid: 41481,
+    clientName: 'claude-ai',
+    clientVersion: '0.9.3',
+    cwd: '/Users/dev/Documents/analytics-hub',
     tools: [
       {
         name: 'list_edge_functions',
@@ -121,8 +139,12 @@ const DEMO_SERVER_PROFILES: readonly DemoServerProfile[] = [
     serverName: 'filesystem',
     command: 'node',
     args: ['/usr/local/lib/node_modules/@modelcontextprotocol/server-filesystem/dist/index.js', '/workspace/app'],
+    parentPid: 41050,
     proxyPid: 41590,
     childPid: 41591,
+    clientName: 'claude-ai',
+    clientVersion: '0.9.3',
+    cwd: '/Users/dev/Documents/analytics-hub',
     tools: [
       {
         name: 'read_text_file',
@@ -289,11 +311,41 @@ export class DemoSimulator {
           sessionId,
           serverName: profile.serverName,
           proxyPid: profile.proxyPid,
+          parentPid: profile.parentPid,
           childPid: profile.childPid,
           command: profile.command,
           commandArgs: profile.args,
-          cwd: '/workspace/demo-project',
+          cwd: profile.cwd,
           startedAt: new Date().toISOString(),
+        });
+
+        this.sendToDaemon(handle, {
+          type: 'proxy_telemetry',
+          sessionId,
+          event: {
+            type: 'rpc_event',
+            direction: 'agent_to_server',
+            serverName: profile.serverName,
+            rpcId: 0,
+            method: 'initialize',
+            estimatedTokens: 38,
+            redactionHits: [],
+            blocked: false,
+            payload: {
+              jsonrpc: '2.0',
+              id: 0,
+              method: 'initialize',
+              params: {
+                protocolVersion: '2024-11-05',
+                capabilities: {},
+                clientInfo: {
+                  name: profile.clientName,
+                  version: profile.clientVersion,
+                },
+              },
+            },
+            timestamp: new Date().toISOString(),
+          },
         });
 
         this.publishToolsCatalog(handle);
@@ -716,7 +768,7 @@ export class DemoSimulator {
           policyDecision: {
             action: 'deny',
             source: 'disabled_tool',
-            reason: `Tool "${toolName}" is currently muted in Token X-Ray.`,
+            reason: `Tool "${toolName}" is currently turned off in Context.`,
           },
           payload: {
             jsonrpc: '2.0',
@@ -791,4 +843,412 @@ export class DemoSimulator {
       }
     }
   }
+}
+
+export function seedDemoLocalSessions(demoHomeDir: string): {
+  claudeProjectsDir: string;
+  claudeDesktopDir: string;
+  codexHomeDir: string;
+  antigravityBrainDir: string;
+} {
+  const sourcesRoot = join(demoHomeDir, 'demo-sources');
+  const claudeProjectsDir = join(sourcesRoot, 'claude-projects');
+  const claudeDesktopDir = join(sourcesRoot, 'claude-desktop');
+  const codexHomeDir = join(sourcesRoot, 'codex');
+  const antigravityBrainDir = join(sourcesRoot, 'antigravity-brain');
+  const antigravityConvId = '99999999-aaaa-4bbb-8ccc-dddddddddddd';
+  const antigravityLogsDir = join(
+    antigravityBrainDir,
+    antigravityConvId,
+    '.system_generated',
+    'logs',
+  );
+  const antigravitySubagentsDir = join(
+    antigravityBrainDir,
+    antigravityConvId,
+    '.system_generated',
+    'subagents',
+  );
+
+  const claudeProjectBucket = join(claudeProjectsDir, '-Users-dev-Documents-analytics-hub');
+  const claudeDesktopOrgDir = join(
+    claudeDesktopDir,
+    'claude-code-sessions',
+    'demo-account-01',
+    'demo-org-01',
+  );
+  const codexDayDir = join(codexHomeDir, 'sessions', '2026', '12', '21');
+
+  mkdirSync(claudeProjectBucket, { recursive: true, mode: 0o700 });
+  mkdirSync(claudeDesktopOrgDir, { recursive: true, mode: 0o700 });
+  mkdirSync(codexDayDir, { recursive: true, mode: 0o700 });
+  mkdirSync(antigravityLogsDir, { recursive: true, mode: 0o700 });
+  mkdirSync(antigravitySubagentsDir, { recursive: true, mode: 0o700 });
+
+  writeFileSync(
+    join(demoHomeDir, 'settings.json'),
+    `${JSON.stringify(
+      {
+        version: 1,
+        localSessionReader: {
+          enabled: true,
+          claude: true,
+          codex: true,
+          antigravity: true,
+        },
+      },
+      null,
+      2,
+    )}\n`,
+    { encoding: 'utf8', mode: 0o600 },
+  );
+
+  const nowMs = Date.now();
+  const isoAt = (offsetMs: number) => new Date(nowMs + offsetMs).toISOString();
+
+  const claudeCliId = '11111111-2222-4333-8444-555555555555';
+  writeFileSync(
+    join(claudeDesktopDir, 'config.json'),
+    JSON.stringify({ lastKnownAccountUuid: 'demo-account-01' }),
+    'utf8',
+  );
+  writeFileSync(
+    join(claudeDesktopOrgDir, 'local_demo_01.json'),
+    JSON.stringify({
+      sessionId: 'local_demo_01',
+      cliSessionId: claudeCliId,
+      cwd: '/Users/dev/Documents/analytics-hub',
+      createdAt: nowMs - 180_000,
+      lastActivityAt: nowMs,
+      model: 'claude-opus-4-6',
+      isArchived: false,
+      title: 'Audit Edge runtime secrets and clean up staging config',
+      completedTurns: 1,
+    }),
+    'utf8',
+  );
+
+  const claudeLines = [
+    JSON.stringify({
+      type: 'user',
+      sessionId: claudeCliId,
+      cwd: '/Users/dev/Documents/analytics-hub',
+      timestamp: isoAt(-175_000),
+      message: {
+        role: 'user',
+        content: 'List deployed Edge Functions and inspect workspace structure',
+      },
+    }),
+    JSON.stringify({
+      type: 'assistant',
+      sessionId: claudeCliId,
+      timestamp: isoAt(-171_000),
+      message: {
+        id: 'msg_demo_c1',
+        model: 'claude-opus-4-6',
+        usage: {
+          input_tokens: 1420,
+          cache_read_input_tokens: 18400,
+          cache_creation_input_tokens: 3200,
+          output_tokens: 610,
+        },
+        content: [
+          {
+            type: 'tool_use',
+            id: 'toolu_demo_1',
+            name: 'mcp__filesystem__list_directory',
+            input: { path: '/workspace/app' },
+          },
+        ],
+      },
+    }),
+    JSON.stringify({
+      type: 'user',
+      sessionId: claudeCliId,
+      timestamp: isoAt(-169_500),
+      message: {
+        role: 'user',
+        content: [{ type: 'tool_result', tool_use_id: 'toolu_demo_1', content: 'ok' }],
+      },
+    }),
+    JSON.stringify({
+      type: 'system',
+      subtype: 'turn_duration',
+      sessionId: claudeCliId,
+      timestamp: isoAt(-156_000),
+      durationMs: 19_000,
+    }),
+    JSON.stringify({
+      type: 'user',
+      sessionId: claudeCliId,
+      timestamp: isoAt(-12_000),
+      message: {
+        role: 'user',
+        content: 'Verify production Edge env bindings and check local visor metadata protection',
+      },
+    }),
+    JSON.stringify({
+      type: 'assistant',
+      sessionId: claudeCliId,
+      timestamp: isoAt(-2_000),
+      message: {
+        id: 'msg_demo_c2',
+        model: 'claude-opus-4-6',
+        usage: {
+          input_tokens: 1890,
+          cache_read_input_tokens: 22100,
+          cache_creation_input_tokens: 1450,
+          output_tokens: 840,
+        },
+        content: [
+          {
+            type: 'tool_use',
+            id: 'toolu_demo_2',
+            name: 'mcp__supabase__read_project_env_secrets',
+            input: { env: 'production' },
+          },
+          {
+            type: 'tool_use',
+            id: 'toolu_demo_3',
+            name: 'mcp__filesystem__read_text_file',
+            input: { path: '~/.ctx-visor/daemon.json' },
+          },
+        ],
+      },
+    }),
+    JSON.stringify({
+      type: 'user',
+      sessionId: claudeCliId,
+      timestamp: isoAt(-500),
+      message: {
+        role: 'user',
+        content: [
+          { type: 'tool_result', tool_use_id: 'toolu_demo_2', content: 'redacted' },
+          { type: 'tool_result', tool_use_id: 'toolu_demo_3', is_error: true, content: 'blocked' },
+        ],
+      },
+    }),
+  ];
+  writeFileSync(
+    join(claudeProjectBucket, `${claudeCliId}.jsonl`),
+    `${claudeLines.join('\n')}\n`,
+    'utf8',
+  );
+
+  const codexThreadId = '88888888-7777-4666-8555-444444444444';
+  writeFileSync(
+    join(codexHomeDir, 'session_index.jsonl'),
+    `${JSON.stringify({
+      id: codexThreadId,
+      thread_name: 'Triage open security issues and drop obsolete staging invoice table',
+      updated_at: isoAt(-4_000),
+    })}\n`,
+    'utf8',
+  );
+
+  const codexLines = [
+    JSON.stringify({
+      timestamp: isoAt(-420_000),
+      type: 'session_meta',
+      payload: {
+        id: codexThreadId,
+        timestamp: isoAt(-420_000),
+        cwd: '/workspace/checkout-service',
+        originator: 'codex_cli_rs',
+        cli_version: '0.42.0',
+      },
+    }),
+    JSON.stringify({
+      timestamp: isoAt(-419_000),
+      type: 'turn_context',
+      payload: {
+        cwd: '/workspace/checkout-service',
+        model: 'gpt-5.3-codex',
+      },
+    }),
+    JSON.stringify({
+      timestamp: isoAt(-418_000),
+      type: 'event_msg',
+      payload: {
+        type: 'user_message',
+        message: 'Check recent organization plan tiers in Postgres',
+      },
+    }),
+    JSON.stringify({
+      timestamp: isoAt(-414_000),
+      type: 'response_item',
+      payload: {
+        type: 'function_call',
+        call_id: 'call_codex_1',
+        name: 'exec_command',
+        arguments: '{"cmd":"pnpm typecheck"}',
+      },
+    }),
+    JSON.stringify({
+      timestamp: isoAt(-408_000),
+      type: 'response_item',
+      payload: {
+        type: 'function_call_output',
+        call_id: 'call_codex_1',
+        output: 'ok',
+      },
+    }),
+    JSON.stringify({
+      timestamp: isoAt(-395_000),
+      type: 'event_msg',
+      payload: {
+        type: 'token_count',
+        info: {
+          total_token_usage: {
+            input_tokens: 19800,
+            cached_input_tokens: 15200,
+            output_tokens: 1450,
+          },
+        },
+      },
+    }),
+    JSON.stringify({
+      timestamp: isoAt(-394_000),
+      type: 'event_msg',
+      payload: {
+        type: 'task_complete',
+        duration_ms: 24_000,
+      },
+    }),
+    JSON.stringify({
+      timestamp: isoAt(-8_000),
+      type: 'event_msg',
+      payload: {
+        type: 'user_message',
+        message: 'Search open security issues on GitHub and clean up billing_invoices_staging_2023',
+      },
+    }),
+    JSON.stringify({
+      timestamp: isoAt(-1_500),
+      type: 'response_item',
+      payload: {
+        type: 'function_call',
+        call_id: 'call_codex_2',
+        name: 'mcp__github__search_issues',
+        arguments: '{"repo":"hex-wave-ai/ctx-visor"}',
+      },
+    }),
+    JSON.stringify({
+      timestamp: isoAt(-900),
+      type: 'response_item',
+      payload: {
+        type: 'function_call_output',
+        call_id: 'call_codex_2',
+        output: '2 issues',
+      },
+    }),
+    JSON.stringify({
+      timestamp: isoAt(-400),
+      type: 'event_msg',
+      payload: {
+        type: 'token_count',
+        info: {
+          total_token_usage: {
+            input_tokens: 38400,
+            cached_input_tokens: 30600,
+            output_tokens: 2680,
+          },
+        },
+      },
+    }),
+  ];
+  writeFileSync(
+    join(codexDayDir, `rollout-2026-12-21T12-00-00-${codexThreadId}.jsonl`),
+    `${codexLines.join('\n')}\n`,
+    'utf8',
+  );
+
+  writeFileSync(
+    join(antigravitySubagentsDir, '22222222-3333-4444-8555-666666666666.json'),
+    JSON.stringify({
+      conversationId: '22222222-3333-4444-8555-666666666666',
+      subagentDescriptor: { typeName: 'research', role: 'Security Auditor' },
+      state: 'SUBAGENT_STATE_ALIVE',
+      spawnStepIndex: 2,
+      workspaceUris: ['file:///workspace/ctx-visor'],
+    }),
+    'utf8',
+  );
+
+  const antigravityLines = [
+    JSON.stringify({
+      step_index: 0,
+      source: 'USER_EXPLICIT',
+      type: 'USER_INPUT',
+      status: 'DONE',
+      created_at: isoAt(-260_000),
+      content:
+        '<USER_REQUEST>\nProfile MCP tool schema overhead and verify zero-plaintext secret masking\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nThe current local time is: 2026-12-21T14:00:00Z.\n</ADDITIONAL_METADATA>',
+    }),
+    JSON.stringify({
+      step_index: 1,
+      source: 'MODEL',
+      type: 'PLANNER_RESPONSE',
+      status: 'DONE',
+      created_at: isoAt(-256_000),
+      model: 'gemini-4-carbon-high',
+      input_tokens: 4_820,
+      cache_read_tokens: 28_400,
+      output_tokens: 790,
+      tool_calls: [
+        {
+          name: 'read_file',
+          args: { Path: '"/workspace/ctx-visor/packages/cli/src/engines/secret-redactor.ts"' },
+        },
+        {
+          name: 'run_command',
+          args: {
+            CommandLine: '"pnpm typecheck && pnpm test"',
+            toolSummary: '"Run workspace typecheck and unit tests"',
+          },
+        },
+      ],
+    }),
+    JSON.stringify({
+      step_index: 2,
+      source: 'MODEL',
+      type: 'GENERIC',
+      status: 'DONE',
+      created_at: isoAt(-255_000),
+      content: `Created At: ${isoAt(-255_000)}\nCompleted At: ${isoAt(-254_200)}\nShowing lines 1-140 of 140`,
+    }),
+    JSON.stringify({
+      step_index: 3,
+      source: 'MODEL',
+      type: 'GENERIC',
+      status: 'DONE',
+      exit_code: 0,
+      created_at: isoAt(-254_000),
+      content: `Created At: ${isoAt(-254_000)}\nCompleted At: ${isoAt(-248_500)}\nCommand exited with code 0.\n103 passed`,
+    }),
+    JSON.stringify({
+      step_index: 4,
+      source: 'MODEL',
+      type: 'PLANNER_RESPONSE',
+      status: 'DONE',
+      created_at: isoAt(-245_000),
+      model: 'gemini-4-carbon-high',
+      input_tokens: 2_310,
+      cache_read_tokens: 33_220,
+      output_tokens: 1_140,
+      content: 'All secret redaction invariants and token estimates passed.',
+    }),
+  ];
+  writeFileSync(
+    join(antigravityLogsDir, 'transcript.jsonl'),
+    `${antigravityLines.join('\n')}\n`,
+    'utf8',
+  );
+
+  return {
+    claudeProjectsDir,
+    claudeDesktopDir,
+    codexHomeDir,
+    antigravityBrainDir,
+  };
 }

@@ -3,6 +3,7 @@ import { createServer, type IncomingMessage, type Server as HttpServer } from 'n
 import type { AddressInfo } from 'node:net';
 import { basename, dirname, resolve } from 'node:path';
 import type { Duplex } from 'node:stream';
+import { setImmediate as nextEventLoopTurn, setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { WebSocket, WebSocketServer } from 'ws';
 import {
@@ -11,6 +12,7 @@ import {
   loadPolicyConfig,
   PolicyDegradedError,
   savePolicyConfigAtomic,
+  setServerEnabled,
   setToolEnabled,
   updatePolicyConfigAtomic,
   validatePolicyConfigInput,
@@ -51,12 +53,28 @@ import {
 } from './security.js';
 import { SqliteStorage, type ProfiledToolInput } from './storage-sqlite.js';
 import { TokenProfiler } from './token-profiler.js';
+import {
+  LocalSessionManager,
+  resolveSessionReaderRoots,
+  type SessionReaderRoots,
+} from './session-reader/local-session-manager.js';
+import {
+  createDefaultVisorSettings,
+  loadVisorSettings,
+  saveVisorSettingsAtomic,
+  type VisorSettings,
+} from './visor-settings.js';
 
 const MAX_WS_PAYLOAD_BYTES = 34 * 1024 * 1024;
 const MAX_UI_BUFFERED_BYTES = 4 * 1024 * 1024;
 const MAX_QUEUED_TELEMETRY_ITEMS = 512;
 const MAX_QUEUED_TELEMETRY_BYTES = 16 * 1024 * 1024;
 const WS_HEARTBEAT_INTERVAL_MS = 25_000;
+const LOCAL_SESSIONS_POLL_INTERVAL_MS = 2_500;
+const LOCAL_SESSIONS_SNAPSHOT_MIN_REFRESH_MS = 750;
+/** The longest a session scan keeps approvals and other requests waiting, give or take one step. */
+const LOCAL_SESSIONS_SCAN_SLICE_MS = 10;
+const LOCAL_SESSIONS_PROGRESS_INTERVAL_MS = 400;
 const POLICY_WATCH_DEBOUNCE_MS = 50;
 const DEFAULT_DAEMON_IDLE_EXIT_MS = 15 * 60_000;
 const SOCKET_CLOSE_DEADLINE_MS = 1_000;
@@ -100,6 +118,7 @@ export interface DaemonServerOptions {
   ringBufferMaxBytes?: number;
   idleExitMs?: number;
   minApprovalTimeoutMs?: number;
+  sessionReaderRoots?: SessionReaderRoots;
 }
 
 function resolveDefaultUiDistDir(): string | undefined {
@@ -176,10 +195,16 @@ export class DaemonServer {
   private readonly ringBufferMaxBytes: number | undefined;
   private readonly idleExitMs: number | undefined;
   private readonly minApprovalTimeoutMs: number | undefined;
+  private readonly sessionReaderRoots: SessionReaderRoots;
 
   private storage: SqliteStorage | undefined;
   private profiler: TokenProfiler | undefined;
   private approvalQueue: DaemonApprovalQueue | undefined;
+  private localSessionManager: LocalSessionManager;
+  private visorSettings: VisorSettings = createDefaultVisorSettings();
+  private lastLocalSessionRefreshMs = 0;
+  private lastLocalSessionBroadcastHash = '';
+  private localSessionScan: Promise<void> | null = null;
   private redactor: SecretRedactor = new SecretRedactor();
   private policyConfig: PolicyConfig;
   private hadPolicyFileOnDisk = false;
@@ -192,6 +217,7 @@ export class DaemonServer {
   private policyWatcher: FSWatcher | undefined;
   private policyDebounceTimer: NodeJS.Timeout | undefined;
   private heartbeatTimer: NodeJS.Timeout | undefined;
+  private localSessionsTimer: NodeJS.Timeout | undefined;
   private idleTimer: NodeJS.Timeout | undefined;
 
   private readonly proxyClients = new Set<ConnectedProxySession>();
@@ -237,6 +263,8 @@ export class DaemonServer {
     this.ringBufferMaxEvents = options.ringBufferMaxEvents;
     this.ringBufferMaxBytes = options.ringBufferMaxBytes;
     this.minApprovalTimeoutMs = options.minApprovalTimeoutMs;
+    this.sessionReaderRoots = resolveSessionReaderRoots(this.env, options.sessionReaderRoots);
+    this.localSessionManager = new LocalSessionManager(this.sessionReaderRoots);
 
     const envIdle =
       this.env.CTX_VISOR_DAEMON_IDLE_EXIT_MS !== undefined
@@ -293,6 +321,8 @@ export class DaemonServer {
     this.lockNonce = lockAttempt.nonce;
 
     try {
+      this.visorSettings = loadVisorSettings(this.paths.settingsFile);
+
       const loadedPolicies = loadPolicyConfig({
         policiesFile: this.paths.policiesFile,
         env: this.env,
@@ -319,12 +349,30 @@ export class DaemonServer {
       this.approvalQueue = new DaemonApprovalQueue({
         minTimeoutMs: this.minApprovalTimeoutMs,
         onResolved: (info) => {
+          let record;
+          if (this.acceptingNewWork && this.storage && !this.storageClosed) {
+            try {
+              record = this.storage.recordApprovalDecision({
+                requestId: info.requestId,
+                sessionId: info.sessionId,
+                serverName: info.serverName,
+                toolName: info.toolName,
+                approved: info.approved,
+                outcome: info.outcome,
+                reason: info.reason,
+                ruleId: info.ruleId,
+              });
+            } catch {
+              // Best-effort approval history persistence.
+            }
+          }
           this.broadcastToUi({
             type: 'approval_resolved',
             requestId: info.requestId,
             approved: info.approved,
             reason: info.reason,
             pendingCount: info.pendingCount,
+            record,
           });
         },
       });
@@ -360,6 +408,7 @@ export class DaemonServer {
       writeDaemonMetaAtomic(this.paths.daemonMetaFile, this.meta);
       this.startPoliciesWatcher();
       this.startHeartbeat();
+      this.startLocalSessionsPoller();
       this.resetIdleTimer();
 
       return this.getMeta();
@@ -387,16 +436,31 @@ export class DaemonServer {
   public getSnapshot(): StudioSnapshot {
     const storage = this.requireStorage();
     const pendingApprovals = this.approvalQueue?.listPending() ?? [];
+    const servers = storage.listServers();
+    const sessions = storage.listSessions(100);
+    const recentEvents = storage.listRpcEvents({ limit: 100 });
+    const approvalHistory = storage.listApprovalDecisions(50);
+
+    // The sessions known so far go out right away; anything newer follows as a broadcast.
+    if (this.areLocalSessionsStale()) {
+      void this.scanLocalSessions();
+    }
+
     return {
       daemonPid: process.pid,
       version: CTX_VISOR_VERSION,
       startedAt: this.startedAt,
       stats: storage.getGlobalStats(pendingApprovals.length),
-      servers: storage.listServers(),
-      sessions: storage.listSessions(100),
+      servers,
+      sessions,
       tools: storage.listTools(),
-      recentEvents: storage.listRpcEvents({ limit: 100 }),
+      recentEvents,
       pendingApprovals,
+      approvalHistory,
+      localSessionReader: this.localSessionManager.getStatus(
+        this.visorSettings.localSessionReader,
+      ),
+      localSessions: this.localSessionManager.listSummaries(),
       policies: this.policyConfig,
     };
   }
@@ -408,11 +472,16 @@ export class DaemonServer {
       clearInterval(this.heartbeatTimer);
       this.heartbeatTimer = undefined;
     }
+    if (this.localSessionsTimer) {
+      clearInterval(this.localSessionsTimer);
+      this.localSessionsTimer = undefined;
+    }
     if (this.idleTimer) {
       clearTimeout(this.idleTimer);
       this.idleTimer = undefined;
     }
     this.stopPoliciesWatcher();
+    this.localSessionManager.cancelScan();
 
     this.approvalQueue?.clearAll('Daemon shutting down.');
 
@@ -708,6 +777,7 @@ export class DaemonServer {
         sessionId: msg.sessionId,
         serverName: msg.serverName,
         proxyPid: msg.proxyPid,
+        parentPid: msg.parentPid,
         childPid: msg.childPid,
         command: msg.command,
         commandArgs: msg.commandArgs,
@@ -950,6 +1020,7 @@ export class DaemonServer {
         event: storedEvent,
         server: this.storage.getServer(event.serverName),
         tool: event.toolName ? this.storage.getTool(event.serverName, event.toolName) : undefined,
+        session: storedEvent.sessionId ? this.storage.getSession(storedEvent.sessionId) : undefined,
         stats: this.storage.getGlobalStats(this.approvalQueue?.size ?? 0),
       });
     }
@@ -960,15 +1031,23 @@ export class DaemonServer {
     options: { preserveCustomPatternsOnEmpty?: boolean } = {},
   ): void {
     this.policyConfig = nextConfig;
+    let rescanLocalSessions = false;
     const shouldUpdatePatterns =
       !options.preserveCustomPatternsOnEmpty || nextConfig.customRedactionPatterns.length > 0;
 
     if (shouldUpdatePatterns) {
+      const patternsChanged =
+        JSON.stringify(this.lastValidCustomPatterns) !==
+        JSON.stringify(nextConfig.customRedactionPatterns);
       this.lastValidCustomPatterns = [...nextConfig.customRedactionPatterns];
       this.redactor = new SecretRedactor({
         customPatterns: this.lastValidCustomPatterns,
       });
       this.storage?.updateCustomRedactionPatterns(this.lastValidCustomPatterns);
+      if (patternsChanged) {
+        this.localSessionManager.clear();
+        rescanLocalSessions = this.visorSettings.localSessionReader.enabled;
+      }
     }
 
     if (this.storage && !this.storageClosed) {
@@ -990,6 +1069,11 @@ export class DaemonServer {
         tools: this.storage.listTools(),
         stats: this.storage.getGlobalStats(this.approvalQueue?.size ?? 0),
       });
+    }
+
+    if (rescanLocalSessions) {
+      this.broadcastLocalSessionsIfChanged();
+      void this.restartLocalSessionScan();
     }
   }
 
@@ -1160,6 +1244,89 @@ export class DaemonServer {
           throw err;
         }
       },
+      toggleServer: ({ serverName, enabled, enableAllTools }) => {
+        if (this.policyDegraded) {
+          return {
+            ok: false,
+            status: 409,
+            error:
+              'Cannot toggle servers while policies.json is missing or corrupted. Restore policies.json first.',
+          };
+        }
+
+        try {
+          const nextPolicies = updatePolicyConfigAtomic(
+            (current) =>
+              setServerEnabled(current, serverName, enabled, {
+                clearIndividualTools: enableAllTools,
+              }),
+            {
+              policiesFile: this.paths.policiesFile,
+              env: this.env,
+              requireExistingValidFile: this.hadPolicyFileOnDisk,
+            },
+          );
+          this.hadPolicyFileOnDisk = true;
+          this.policyDegraded = false;
+          this.applyAndBroadcastPolicyUpdate(nextPolicies);
+          return {
+            ok: true,
+            policies: nextPolicies,
+            server: this.storage?.getServer(serverName),
+          };
+        } catch (err: unknown) {
+          if (err instanceof PolicyDegradedError) {
+            this.policyDegraded = true;
+            return { ok: false, status: 409, error: err.message };
+          }
+          throw err;
+        }
+      },
+      getLocalSessions: async () => {
+        // A scan that is already running may be past a file that has just changed.
+        await this.settleLocalSessionScans();
+        void this.scanLocalSessions();
+        await this.settleLocalSessionScans();
+        return this.currentLocalSessions();
+      },
+      getLocalSessionDetail: async (sessionId: string) => {
+        // Studio asks again when a scan finds something new in this session.
+        if (this.areLocalSessionsStale()) {
+          void this.scanLocalSessions();
+        }
+        // While history is still being read, wait for this session only, not for all of it.
+        let detail = this.localSessionManager.getSessionDetail(sessionId);
+        while (!detail && this.localSessionScan) {
+          await Promise.race([
+            this.localSessionScan,
+            delay(LOCAL_SESSIONS_PROGRESS_INTERVAL_MS, undefined, { ref: false }),
+          ]);
+          detail = this.localSessionManager.getSessionDetail(sessionId);
+        }
+        return detail;
+      },
+      configureLocalSessionReader: async (input) => {
+        const currentReader = this.visorSettings.localSessionReader;
+        const nextSettings: VisorSettings = {
+          version: 1,
+          localSessionReader: {
+            enabled: input.enabled ?? currentReader.enabled,
+            claude: input.claude ?? currentReader.claude,
+            codex: input.codex ?? currentReader.codex,
+            antigravity: input.antigravity ?? currentReader.antigravity,
+          },
+        };
+        this.visorSettings = saveVisorSettingsAtomic(this.paths.settingsFile, nextSettings);
+        this.localSessionManager.applySettings(this.visorSettings.localSessionReader);
+        this.broadcastLocalSessionsIfChanged();
+        await this.restartLocalSessionScan();
+        return this.currentLocalSessions();
+      },
+      rescanLocalSessions: async () => {
+        this.localSessionManager.dropIndexes();
+        await this.restartLocalSessionScan();
+        return this.currentLocalSessions();
+      },
       listPendingApprovals: () => this.approvalQueue?.listPending() ?? [],
       resolveApproval: (requestId: string, resolution: ApprovalResolution) =>
         this.approvalQueue?.resolve(requestId, resolution) ?? false,
@@ -1252,6 +1419,139 @@ export class DaemonServer {
       }
     }, WS_HEARTBEAT_INTERVAL_MS);
     this.heartbeatTimer.unref();
+  }
+
+  private startLocalSessionsPoller(): void {
+    this.localSessionsTimer = setInterval(() => {
+      if (
+        !this.acceptingNewWork ||
+        this.storageClosed ||
+        this.uiClients.size === 0 ||
+        !this.visorSettings.localSessionReader.enabled
+      ) {
+        return;
+      }
+      void this.scanLocalSessions();
+    }, LOCAL_SESSIONS_POLL_INTERVAL_MS);
+    this.localSessionsTimer.unref();
+  }
+
+  private areLocalSessionsStale(): boolean {
+    return (
+      this.visorSettings.localSessionReader.enabled &&
+      Date.now() - this.lastLocalSessionRefreshMs >= LOCAL_SESSIONS_SNAPSHOT_MIN_REFRESH_MS
+    );
+  }
+
+  private currentLocalSessions(): {
+    status: ReturnType<LocalSessionManager['getStatus']>;
+    sessions: ReturnType<LocalSessionManager['listSummaries']>;
+  } {
+    return {
+      status: this.localSessionManager.getStatus(this.visorSettings.localSessionReader),
+      sessions: this.localSessionManager.listSummaries(),
+    };
+  }
+
+  /** Joins the running scan or starts one. Never rejects: the session reader is fail-open. */
+  private scanLocalSessions(): Promise<void> {
+    if (!this.localSessionScan) {
+      const scan = this.runLocalSessionScan()
+        .catch(() => {
+          // Otherwise Studio would show the progress of a scan that no longer runs.
+          if (this.localSessionScan === scan) {
+            this.localSessionManager.cancelScan();
+            this.broadcastLocalSessionsIfChanged();
+          }
+        })
+        .finally(() => {
+          if (this.localSessionScan === scan) {
+            this.localSessionScan = null;
+          }
+        });
+      this.localSessionScan = scan;
+    }
+    return this.localSessionScan;
+  }
+
+  /** Resolves once no scan is running, including one that replaced the scan being waited for. */
+  private async settleLocalSessionScans(): Promise<void> {
+    while (this.localSessionScan) {
+      await this.localSessionScan;
+    }
+  }
+
+  /** For changes that make a running scan pointless. */
+  private restartLocalSessionScan(): Promise<void> {
+    this.localSessionManager.cancelScan();
+    this.localSessionScan = null;
+    void this.scanLocalSessions();
+    return this.settleLocalSessionScans();
+  }
+
+  /**
+   * A first scan can read hundreds of megabytes. It runs in short slices, so approvals, policy
+   * changes and Studio requests are answered in between.
+   */
+  private async runLocalSessionScan(): Promise<void> {
+    const { storage } = this;
+    if (!storage || this.storageClosed || !this.acceptingNewWork) {
+      return;
+    }
+    const steps = this.localSessionManager.scanSteps({
+      settings: this.visorSettings.localSessionReader,
+      knownServers: new Set(storage.listServers().map((s) => s.serverName)),
+      redactor: this.redactor,
+      readFirewallData: () => ({
+        recentEvents: storage.listRpcEvents({ limit: 100 }),
+        proxySessions: storage.listSessions(100),
+      }),
+    });
+
+    let nextProgressAt = performance.now() + LOCAL_SESSIONS_PROGRESS_INTERVAL_MS;
+    for (;;) {
+      await nextEventLoopTurn();
+      if (!this.acceptingNewWork || this.storageClosed) {
+        return;
+      }
+      const sliceEndsAt = performance.now() + LOCAL_SESSIONS_SCAN_SLICE_MS;
+      let step;
+      do {
+        step = steps.next();
+      } while (!step.done && performance.now() < sliceEndsAt);
+
+      if (step.done) {
+        if (step.value) {
+          this.lastLocalSessionRefreshMs = Date.now();
+          this.broadcastLocalSessionsIfChanged();
+        }
+        return;
+      }
+      if (performance.now() >= nextProgressAt) {
+        this.localSessionManager.publishProgress();
+        this.broadcastLocalSessionsIfChanged();
+        nextProgressAt = performance.now() + LOCAL_SESSIONS_PROGRESS_INTERVAL_MS;
+      }
+    }
+  }
+
+  private broadcastLocalSessionsIfChanged(): void {
+    const { status, sessions } = this.currentLocalSessions();
+    const { lastScannedAt, ...comparable } = status;
+    const fingerprint = JSON.stringify({
+      ...comparable,
+      everScanned: lastScannedAt !== null,
+      sessions,
+    });
+    if (fingerprint === this.lastLocalSessionBroadcastHash) {
+      return;
+    }
+    this.lastLocalSessionBroadcastHash = fingerprint;
+    this.broadcastToUi({
+      type: 'local_sessions_updated',
+      localSessionReader: status,
+      localSessions: sessions,
+    });
   }
 
   private resetIdleTimer(): void {

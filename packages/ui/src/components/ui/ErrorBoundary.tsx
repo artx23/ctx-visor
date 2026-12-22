@@ -37,12 +37,12 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
       return (
         <div
           role="alert"
-          className="flex flex-col items-start gap-2.5 rounded-lg border border-visor-danger/45 bg-visor-danger/10 p-4"
+          className="flex flex-col items-start gap-2.5 rounded-lg border border-visor-danger-fill/45 bg-visor-danger-fill/10 p-4"
         >
-          <h3 className="font-mono text-xs font-semibold text-visor-danger uppercase">
+          <h3 className="text-sm font-semibold text-visor-danger">
             {this.props.fallbackTitle ?? 'Panel failed to render'}
           </h3>
-          <p className="font-mono text-xs text-visor-muted">{this.state.message}</p>
+          <p className="font-mono text-ui text-visor-muted">{this.state.message}</p>
           <Button variant="secondary" size="sm" onClick={this.handleReset}>
             Retry Panel
           </Button>

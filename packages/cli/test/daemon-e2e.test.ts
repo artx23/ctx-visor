@@ -263,6 +263,16 @@ describe('DaemonServer security, policy sync, approval queue, and concurrent aut
     });
     expect(unauthRes.status).toBe(401);
 
+    // A foreign Origin is refused however the API path is spelled
+    for (const path of ['/api/snapshot', '/x/../api/snapshot', '/./api/snapshot']) {
+      const foreignRead = await rawHttpCall({
+        port: meta.port,
+        path,
+        headers: { Origin: 'https://evil.example', Authorization: `Bearer ${meta.token}` },
+      });
+      expect(foreignRead.status).toBe(403);
+    }
+
     // Cross-origin CSRF POST -> 403
     const csrfRes = await rawHttpCall({
       port: meta.port,

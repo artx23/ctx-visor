@@ -9,6 +9,7 @@ import {
 export interface ModalDialogProps {
   open: boolean;
   title: string;
+  icon?: ReactNode;
   titleAs?: 'h1' | 'h2';
   subtitle?: ReactNode;
   dismissible?: boolean;
@@ -22,6 +23,7 @@ export interface ModalDialogProps {
 export function ModalDialog({
   open,
   title,
+  icon,
   titleAs = 'h2',
   subtitle,
   dismissible = true,
@@ -115,11 +117,14 @@ export function ModalDialog({
       aria-labelledby={titleId}
       className="m-auto w-full max-w-2xl rounded-xl border border-visor-border-strong bg-visor-surface p-0 text-visor-fg shadow-2xl open:flex open:flex-col"
     >
-      <div className="border-b border-visor-border px-5 py-4">
-        <TitleTag id={titleId} className="font-mono text-sm font-semibold text-visor-fg">
-          {title}
-        </TitleTag>
-        {subtitle && <div className="mt-1 text-xs text-visor-muted">{subtitle}</div>}
+      <div className="flex items-start gap-3 border-b border-visor-border px-5 py-4">
+        {icon}
+        <div className="min-w-0">
+          <TitleTag id={titleId} className="text-base font-semibold text-visor-fg">
+            {title}
+          </TitleTag>
+          {subtitle && <div className="mt-1 text-ui text-visor-muted">{subtitle}</div>}
+        </div>
       </div>
 
       <div className="max-h-[65vh] overflow-y-auto px-5 py-4">{children}</div>

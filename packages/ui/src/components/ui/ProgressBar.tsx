@@ -5,16 +5,18 @@ export interface ProgressBarProps {
   max?: number;
   valueText?: string;
   tone?: BadgeTone;
+  /** Overrides the tone, e.g. to match a chart slice. */
+  color?: string;
   label: string;
   className?: string;
 }
 
 const FILL_CLASSES: Record<BadgeTone, string> = {
   neutral: 'bg-visor-muted',
-  accent: 'bg-visor-accent',
-  ok: 'bg-visor-ok',
-  warn: 'bg-visor-warn',
-  danger: 'bg-visor-danger',
+  accent: 'bg-visor-accent-fill',
+  ok: 'bg-visor-ok-fill',
+  warn: 'bg-visor-warn-fill',
+  danger: 'bg-visor-danger-fill',
 };
 
 export function ProgressBar({
@@ -22,6 +24,7 @@ export function ProgressBar({
   max = 100,
   valueText,
   tone = 'accent',
+  color,
   label,
   className = '',
 }: ProgressBarProps) {
@@ -37,11 +40,11 @@ export function ProgressBar({
       aria-valuemax={Math.max(1, Math.round(safeMax))}
       aria-valuenow={Math.round(safeVal)}
       aria-valuetext={valueText}
-      className={`h-1.5 w-full overflow-hidden rounded-full bg-visor-bg ${className}`.trim()}
+      className={`h-2 w-full overflow-hidden rounded-full bg-visor-hover ${className}`.trim()}
     >
       <div
-        className={`h-full rounded-full transition-[width] duration-150 ${FILL_CLASSES[tone]}`}
-        style={{ width: `${pct}%` }}
+        className={`h-full rounded-full transition-[width] duration-150 ${color ? '' : FILL_CLASSES[tone]}`}
+        style={{ width: `${pct}%`, backgroundColor: color }}
       />
     </div>
   );

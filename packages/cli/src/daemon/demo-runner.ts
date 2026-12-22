@@ -19,7 +19,7 @@ import { getVisorPaths, resolveVisorHome } from '../shared/paths.js';
 import { isProcessAlive } from '../shared/process-utils.js';
 import type { DaemonMeta } from '../shared/protocol.js';
 import { ensureDaemonRunning, stopRunningDaemon } from './autostart.js';
-import { DemoSimulator } from './demo-simulator.js';
+import { DemoSimulator, seedDemoLocalSessions } from './demo-simulator.js';
 import { readDaemonMeta } from './lock-manager.js';
 
 const HEX_BOOTSTRAP_CODE_REGEX = /^[0-9a-f]{32,128}$/i;
@@ -87,7 +87,7 @@ function createPrivateRedirectHtmlFile(studioUrl: string, targetDir: string): st
   try {
     mkdirSync(targetDir, { recursive: true, mode: 0o700 });
     const filePath = join(targetDir, `studio-launch-${randomBytes(8).toString('hex')}.html`);
-    const html = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="referrer" content="no-referrer"><meta http-equiv="refresh" content="0;url=${studioUrl}"><title>Opening ctx-visor Studio…</title></head><body style="background:#0b0e14;color:#e6edf3;font-family:system-ui,sans-serif;padding:24px">Opening ctx-visor Web Studio…</body></html>`;
+    const html = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="referrer" content="no-referrer"><meta name="color-scheme" content="light dark"><meta http-equiv="refresh" content="0;url=${studioUrl}"><title>Opening ctx-visor Studio…</title></head><body style="font-family:system-ui,sans-serif;padding:24px">Opening ctx-visor Web Studio…</body></html>`;
     writeFileSync(filePath, html, { encoding: 'utf8', mode: 0o600 });
     try {
       chmodSync(filePath, 0o600);
@@ -357,9 +357,15 @@ export async function runUiStudioCommand(options: RunUiCommandOptions): Promise<
     // Ignore chmod limitation on Windows NTFS.
   }
 
+  const demoSources = seedDemoLocalSessions(demoHomeDir);
+
   const demoEnv: NodeJS.ProcessEnv = {
     ...options.env,
     CTX_VISOR_HOME: demoHomeDir,
+    CTX_VISOR_CLAUDE_PROJECTS_DIR: demoSources.claudeProjectsDir,
+    CTX_VISOR_CLAUDE_DESKTOP_DIR: demoSources.claudeDesktopDir,
+    CTX_VISOR_CODEX_HOME_DIR: demoSources.codexHomeDir,
+    CTX_VISOR_ANTIGRAVITY_BRAIN_DIR: demoSources.antigravityBrainDir,
   };
 
   let simulator: DemoSimulator | undefined;

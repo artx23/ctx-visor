@@ -218,6 +218,7 @@ export function parseProxyToDaemonMessage(raw: unknown): ProxyToDaemonMessage | 
       sessionId: raw.sessionId.trim(),
       serverName: raw.serverName.trim(),
       proxyPid: raw.proxyPid,
+      parentPid: isPositiveInt(raw.parentPid) ? raw.parentPid : undefined,
       childPid: isPositiveInt(raw.childPid) ? raw.childPid : undefined,
       command: raw.command,
       commandArgs: raw.commandArgs as string[],

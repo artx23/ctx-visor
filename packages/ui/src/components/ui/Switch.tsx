@@ -39,20 +39,20 @@ export function Switch({
         aria-hidden="true"
         className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition-colors ${
           checked
-            ? 'border-visor-accent/60 bg-visor-accent/25'
+            ? 'border-visor-accent-fill/60 bg-visor-accent-fill/25'
             : 'border-visor-border-strong bg-visor-bg'
         }`}
       >
         <span
           className={`inline-block size-3.5 rounded-full transition-transform ${
             checked
-              ? 'translate-x-4 bg-visor-accent'
+              ? 'translate-x-4 bg-visor-accent-fill'
               : 'translate-x-0.5 bg-visor-muted'
           }`}
         />
       </span>
       {showLabel && (
-        <span className="whitespace-nowrap font-mono text-xs text-visor-fg">{displayLabel}</span>
+        <span className="whitespace-nowrap text-ui text-visor-fg">{displayLabel}</span>
       )}
     </button>
   );

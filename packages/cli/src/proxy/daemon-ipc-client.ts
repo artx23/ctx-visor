@@ -409,6 +409,7 @@ export class DaemonIpcClient {
           sessionId: this.sessionId,
           serverName: this.serverName,
           proxyPid: process.pid,
+          parentPid: process.ppid > 0 ? process.ppid : undefined,
           childPid: this.getChildPid?.(),
           command: this.safeCommand,
           commandArgs: this.safeCommandArgs,

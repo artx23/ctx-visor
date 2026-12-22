@@ -12,18 +12,18 @@ export interface BadgeProps {
 
 const TONE_CLASSES: Record<BadgeTone, string> = {
   neutral: 'border-visor-border bg-visor-elevated text-visor-muted',
-  accent: 'border-visor-accent/40 bg-visor-accent/10 text-visor-accent',
-  ok: 'border-visor-ok/40 bg-visor-ok/10 text-visor-ok',
-  warn: 'border-visor-warn/40 bg-visor-warn/10 text-visor-warn',
-  danger: 'border-visor-danger/40 bg-visor-danger/10 text-visor-danger',
+  accent: 'border-visor-accent-fill/40 bg-visor-accent-fill/10 text-visor-accent',
+  ok: 'border-visor-ok-fill/40 bg-visor-ok-fill/10 text-visor-ok',
+  warn: 'border-visor-warn-fill/40 bg-visor-warn-fill/10 text-visor-warn',
+  danger: 'border-visor-danger-fill/40 bg-visor-danger-fill/10 text-visor-danger',
 };
 
 const DOT_CLASSES: Record<BadgeTone, string> = {
   neutral: 'bg-visor-muted',
-  accent: 'bg-visor-accent',
-  ok: 'bg-visor-ok',
-  warn: 'bg-visor-warn',
-  danger: 'bg-visor-danger',
+  accent: 'bg-visor-accent-fill',
+  ok: 'bg-visor-ok-fill',
+  warn: 'bg-visor-warn-fill',
+  danger: 'bg-visor-danger-fill',
 };
 
 export function Badge({
@@ -35,7 +35,7 @@ export function Badge({
 }: BadgeProps) {
   return (
     <span
-      className={`inline-flex items-center gap-1.5 rounded border px-2 py-0.5 font-mono text-xs font-medium whitespace-nowrap ${TONE_CLASSES[tone]} ${className}`.trim()}
+      className={`inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5 text-xs font-medium whitespace-nowrap [&>svg]:size-3 [&>svg]:shrink-0 ${TONE_CLASSES[tone]} ${className}`.trim()}
     >
       {dot && (
         <span

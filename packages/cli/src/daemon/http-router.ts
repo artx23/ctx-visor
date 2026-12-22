@@ -3,6 +3,9 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import { extname, resolve, sep } from 'node:path';
 import type { ApprovalResolution } from '../proxy/stdio-proxy.js';
 import type {
+  LocalSessionDetail,
+  LocalSessionReaderStatus,
+  LocalSessionSummary,
   PendingApprovalItem,
   ServerSummaryRecord,
   StoredRpcEventRecord,
@@ -30,6 +33,11 @@ const MIME_BY_EXT: Record<string, string> = {
   '.woff2': 'font/woff2',
 };
 
+interface LocalSessionsResult {
+  status: LocalSessionReaderStatus;
+  sessions: LocalSessionSummary[];
+}
+
 export interface DaemonHttpController {
   readonly boundPort: number;
   readonly authManager: DaemonAuthManager;
@@ -55,6 +63,22 @@ export interface DaemonHttpController {
   }):
     | { ok: true; policies: PolicyConfig; server?: ServerSummaryRecord }
     | { ok: false; status: 400 | 409; error: string };
+  toggleServer(input: {
+    serverName: string;
+    enabled: boolean;
+    enableAllTools?: boolean;
+  }):
+    | { ok: true; policies: PolicyConfig; server?: ServerSummaryRecord }
+    | { ok: false; status: 400 | 409; error: string };
+  getLocalSessions(): Promise<LocalSessionsResult>;
+  getLocalSessionDetail(sessionId: string): Promise<LocalSessionDetail | undefined>;
+  configureLocalSessionReader(input: {
+    enabled?: boolean;
+    claude?: boolean;
+    codex?: boolean;
+    antigravity?: boolean;
+  }): Promise<LocalSessionsResult>;
+  rescanLocalSessions(): Promise<LocalSessionsResult>;
   listPendingApprovals(): PendingApprovalItem[];
   resolveApproval(requestId: string, resolution: ApprovalResolution): boolean;
   killSession(sessionId: string, reason?: string): boolean;
@@ -228,14 +252,6 @@ export async function handleDaemonHttpRequest(
   }
 
   const method = (req.method ?? 'GET').toUpperCase();
-  if (
-    MUTATING_METHODS.has(method) &&
-    !isAllowedLoopbackOrigin(req.headers.origin, controller.boundPort, { requireOrigin: false })
-  ) {
-    sendJson(res, 403, { error: 'Forbidden Origin header.' });
-    return;
-  }
-
   let parsedUrl: URL;
   try {
     parsedUrl = new URL(req.url ?? '/', `http://127.0.0.1:${controller.boundPort}`);
@@ -244,7 +260,15 @@ export async function handleDaemonHttpRequest(
     return;
   }
 
+  // Compare the parsed path, not `req.url`: `/x/../api/` is routed as `/api/` too.
   const pathname = parsedUrl.pathname;
+  if (
+    (MUTATING_METHODS.has(method) || pathname.startsWith('/api/')) &&
+    !isAllowedLoopbackOrigin(req.headers.origin, controller.boundPort, { requireOrigin: false })
+  ) {
+    sendJson(res, 403, { error: 'Forbidden Origin header.' });
+    return;
+  }
 
   if (!pathname.startsWith('/api/')) {
     if (method !== 'GET' && method !== 'HEAD') {
@@ -444,6 +468,93 @@ export async function handleDaemonHttpRequest(
       policies: outcome.policies,
       server: outcome.server,
     });
+    return;
+  }
+
+  if (method === 'POST' && pathname === '/api/servers/toggle') {
+    const parsed = await readJsonBodyOrSendError(req, res);
+    if (!parsed.ok) {
+      return;
+    }
+    const body = parsed.body;
+    if (!body || typeof body !== 'object' || Array.isArray(body)) {
+      sendJson(res, 400, { error: 'Expected JSON object.' });
+      return;
+    }
+    const rec = body as Record<string, unknown>;
+    const serverName = typeof rec.serverName === 'string' ? rec.serverName.trim() : '';
+    if (!serverName || serverName === '*' || Buffer.byteLength(serverName, 'utf8') > 256) {
+      sendJson(res, 400, { error: 'Valid non-wildcard serverName is required.' });
+      return;
+    }
+    if (typeof rec.enabled !== 'boolean') {
+      sendJson(res, 400, { error: 'Boolean "enabled" field is required.' });
+      return;
+    }
+
+    const outcome = controller.toggleServer({
+      serverName,
+      enabled: rec.enabled,
+      enableAllTools: rec.enableAllTools === true,
+    });
+    if (!outcome.ok) {
+      sendJson(res, outcome.status, { error: outcome.error });
+      return;
+    }
+    sendJson(res, 200, {
+      ok: true,
+      policies: outcome.policies,
+      server: outcome.server,
+    });
+    return;
+  }
+
+  if (method === 'GET' && pathname === '/api/local-sessions') {
+    sendJson(res, 200, await controller.getLocalSessions());
+    return;
+  }
+
+  if (method === 'POST' && pathname === '/api/local-sessions/config') {
+    const parsed = await readJsonBodyOrSendError(req, res);
+    if (!parsed.ok) {
+      return;
+    }
+    const body = parsed.body;
+    if (!body || typeof body !== 'object' || Array.isArray(body)) {
+      sendJson(res, 400, { error: 'Expected JSON object.' });
+      return;
+    }
+    const rec = body as Record<string, unknown>;
+    const updated = await controller.configureLocalSessionReader({
+      enabled: typeof rec.enabled === 'boolean' ? rec.enabled : undefined,
+      claude: typeof rec.claude === 'boolean' ? rec.claude : undefined,
+      codex: typeof rec.codex === 'boolean' ? rec.codex : undefined,
+      antigravity: typeof rec.antigravity === 'boolean' ? rec.antigravity : undefined,
+    });
+    sendJson(res, 200, { ok: true, ...updated });
+    return;
+  }
+
+  if (method === 'POST' && pathname === '/api/local-sessions/rescan') {
+    sendJson(res, 200, { ok: true, ...(await controller.rescanLocalSessions()) });
+    return;
+  }
+
+  const localSessionDetailMatch = /^\/api\/local-sessions\/([^/]+)$/.exec(pathname);
+  if (method === 'GET' && localSessionDetailMatch?.[1]) {
+    let sessionId: string;
+    try {
+      sessionId = decodeURIComponent(localSessionDetailMatch[1]);
+    } catch {
+      sendJson(res, 400, { error: 'Invalid session identifier encoding.' });
+      return;
+    }
+    const detail = await controller.getLocalSessionDetail(sessionId);
+    if (!detail) {
+      sendJson(res, 404, { error: 'Local session not found.' });
+      return;
+    }
+    sendJson(res, 200, { session: detail });
     return;
   }
 

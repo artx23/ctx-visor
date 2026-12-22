@@ -33,7 +33,12 @@ function claudePrompt(sessionId: string, timestamp: string): unknown {
   };
 }
 
-function claudeCall(id: string | undefined, timestamp: string, outputTokens = 100): unknown {
+function claudeCall(
+  id: string | undefined,
+  timestamp: string,
+  outputTokens = 100,
+  inputTokens = 10,
+): unknown {
   return {
     type: 'assistant',
     timestamp,
@@ -42,7 +47,7 @@ function claudeCall(id: string | undefined, timestamp: string, outputTokens = 10
       id,
       role: 'assistant',
       model: 'claude-opus-5-6',
-      usage: { input_tokens: 10, output_tokens: outputTokens },
+      usage: { input_tokens: inputTokens, output_tokens: outputTokens },
       content: [],
     },
   };
@@ -148,7 +153,7 @@ describe('usage of each subscription in the last seven days', () => {
     ]);
     for (const session of ['first', 'resumed']) {
       write(join(project, session, 'subagents', 'agent-a.jsonl'), [
-        claudeCall('sub', at(2)),
+        claudeCall('sub', at(2), 100, 610),
         claudeCall('early', at(0, 0, 0)),
       ]);
     }
@@ -171,6 +176,15 @@ describe('usage of each subscription in the last seven days', () => {
     ]);
     // The longest copy of a call is the finished one, in whichever file it is.
     expect(claude!.models[0]!.tokens.outputTokens).toBe(5 * 100 + 2 * 900);
+
+    // Each session has the calls of its own file and of its subagents, copied or not, each once.
+    expect(claude!.sessionCount).toBe(2);
+    expect(claude!.topSession).toMatchObject({
+      id: 'claude:first',
+      title: 'Check the tables',
+      callCount: 6,
+      contextTokensPerCall: (5 * 10 + 610) / 6,
+    });
 
     const price = claude!.models[0]!.listPrice!;
     const weekCost = claude!.days.reduce((sum, day) => sum + day.listPriceUsd, 0);
@@ -217,6 +231,9 @@ describe('usage of each subscription in the last seven days', () => {
     const [codex] = readUsage({ codexHomeDir });
     expect(codex!.days.map((day) => day.callCount)).toEqual([0, 0, 0, 0, 0, 4, 1]);
     expect(codex!.models).toMatchObject([{ callCount: 5, subagentCallCount: 4 }]);
+    // Neither the reviews nor the threads without a call are sessions of their own.
+    expect(codex!.sessionCount).toBe(1);
+    expect(codex!.topSession).toMatchObject({ id: 'codex:main', title: 'Go', callCount: 2 });
     expect(codex!.limits).toEqual({
       plan: 'plus',
       reportedAt: at(0, 13, 30),
@@ -267,6 +284,8 @@ describe('usage of each subscription in the last seven days', () => {
     expect(antigravity!.models).toMatchObject([
       { model: 'gemini-4-carbon', callCount: 4, subagentCallCount: 2 },
     ]);
+    expect(antigravity!.sessionCount).toBe(2);
+    expect(antigravity!.topSession).toMatchObject({ title: 'Compare the layouts', callCount: 3 });
   });
 
   it('keeps the last usage of a source that can no longer be read', () => {
@@ -311,6 +330,23 @@ describe('usage of each subscription in the last seven days', () => {
     expect(manager.listUsage()).toEqual(before);
   });
 
+  it('compares only sessions with a known cost', () => {
+    const projectsDir = makeTempDir();
+    const project = join(projectsDir, '-Users-dev-shop');
+    write(join(project, 'known.jsonl'), [
+      claudePrompt('known', at(1)),
+      claudeCall('priced', at(1)),
+    ]);
+    const unknown = claudeCall('unpriced', at(1), 9_000) as { message: { model: string } };
+    unknown.message.model = 'some-new-model';
+    write(join(project, 'unknown.jsonl'), [claudePrompt('unknown', at(1)), unknown]);
+
+    const [claude] = readUsage({ claudeProjectsDir: projectsDir });
+    expect(claude!.models).toHaveLength(2);
+    expect(claude!.sessionCount).toBe(1);
+    expect(claude!.topSession).toMatchObject({ id: 'claude:known', callCount: 1 });
+  });
+
   it('shows a source only once it is read to the end, and drops it when it is turned off', () => {
     const projectsDir = makeTempDir();
     const codexHomeDir = makeTempDir();
@@ -349,7 +385,8 @@ describe('usage of each subscription in the last seven days', () => {
       ['America/New_York', '2026-03-11T23:30:00-04:00'],
     ] as const) {
       process.env.TZ = timeZone;
-      const { days } = summarizeWeek('claude', { chats: [], subagents: [] }, Date.parse(now));
+      const nothing = { chats: [], subagents: [], sessions: new Map() };
+      const { days } = summarizeWeek('claude', nothing, Date.parse(now));
       const today = Number(now.slice(8, 10));
       expect(days.map((day) => Number(day.date.slice(8)))).toEqual(
         Array.from({ length: 7 }, (_, index) => today - 6 + index),

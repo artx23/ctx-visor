@@ -248,12 +248,26 @@ export interface LocalPlanLimits {
   windows: LocalPlanLimitWindow[];
 }
 
+/** The session that cost most in the last seven days. */
+export interface LocalTopSession {
+  id: string;
+  title: string;
+  callCount: number;
+  listPriceUsd: number;
+  /** What was sent with a call on average, from the cache or not. */
+  contextTokensPerCall: number;
+}
+
 /** Use of one subscription in the last seven calendar days, over all sessions and subagents. */
 export interface LocalSubscriptionUsage {
   source: 'claude' | 'codex' | 'antigravity';
   /** Oldest first, today last. `listPriceUsd` leaves out models without a public price. */
   days: Array<{ date: string; callCount: number; listPriceUsd: number }>;
   models: LocalModelUsage[];
+  /** Sessions with a call in these days that has a public price. */
+  sessionCount: number;
+  /** Null when no session has a call with a public price. */
+  topSession: LocalTopSession | null;
   /** Null when the transcripts of this source say nothing about limits. */
   limits: LocalPlanLimits | null;
 }

@@ -901,7 +901,7 @@ const DEMO_PAST_SESSIONS: readonly DemoPastSession[] = [
     title: 'Find why nightly imports are slow',
     model: 'claude-opus-5-6',
     effort: 'xhigh',
-    callCount: 16,
+    callCount: 40,
   },
   {
     agent: 'codex',

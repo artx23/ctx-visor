@@ -1,6 +1,7 @@
 import {
   useEffect,
   useId,
+  useLayoutEffect,
   useRef,
   useState,
   type KeyboardEvent,
@@ -48,6 +49,14 @@ export function Tabs<T extends string = string>({
       next.add(resolvedActiveTab);
       return next;
     });
+  }, [resolvedActiveTab]);
+
+  // A button in a panel can open another tab, which hides the button. Focus must not get lost then.
+  useLayoutEffect(() => {
+    const panel = document.activeElement?.closest<HTMLElement>('[role="tabpanel"]');
+    if (panel?.hidden) {
+      tabRefs.current.get(resolvedActiveTab)?.focus();
+    }
   }, [resolvedActiveTab]);
 
   const selectAndFocus = (nextTab: T) => {

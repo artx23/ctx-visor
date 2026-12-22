@@ -1,11 +1,12 @@
 import { ProgressBar } from '../../components/ui';
 import { formatRelativeAgo } from '../../lib/format';
+import { limitPassedPercent } from '../../lib/usage-hints';
 import type { LocalPlanLimits, LocalPlanLimitWindow } from '../../types/studio';
 
 const HOUR_MINUTES = 60;
 const DAY_MINUTES = 24 * HOUR_MINUTES;
 
-function limitName({ windowMinutes }: LocalPlanLimitWindow): string {
+export function limitName({ windowMinutes }: LocalPlanLimitWindow): string {
   if (windowMinutes === 7 * DAY_MINUTES) {
     return 'Weekly limit';
   }
@@ -18,7 +19,7 @@ function limitName({ windowMinutes }: LocalPlanLimitWindow): string {
 }
 
 /** Only the time for a moment of today, otherwise with its day. */
-function formatLimitTime(atMs: number, nowMs: number): string {
+export function formatLimitTime(atMs: number, nowMs: number): string {
   const at = new Date(atMs);
   const isToday = at.toDateString() === new Date(nowMs).toDateString();
   return at.toLocaleString('en-GB', {
@@ -26,12 +27,6 @@ function formatLimitTime(atMs: number, nowMs: number): string {
     hour: '2-digit',
     minute: '2-digit',
   });
-}
-
-function limitPassedPercent(limit: LocalPlanLimitWindow, nowMs: number): number {
-  const leftMs = Date.parse(limit.resetsAt) - nowMs;
-  const passed = 100 - (leftMs / (limit.windowMinutes * 60_000)) * 100;
-  return Math.min(100, Math.max(0, passed));
 }
 
 function limitTone(usedPercent: number): 'accent' | 'warn' | 'danger' {

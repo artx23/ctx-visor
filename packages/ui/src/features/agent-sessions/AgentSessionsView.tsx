@@ -100,6 +100,8 @@ export interface AgentSessionsViewProps {
   localSessions: LocalSessionSummary[];
   /** Changes whenever the redaction rules change, so text masked by the old rules is dropped. */
   redactionKey: string;
+  selectedLocalId: string | null;
+  onSelectLocalSession: (sessionId: string | null) => void;
   onConfigureLocalReader: (input: {
     enabled?: boolean;
     claude?: boolean;
@@ -118,6 +120,8 @@ export function AgentSessionsView({
   localReader,
   localSessions,
   redactionKey,
+  selectedLocalId,
+  onSelectLocalSession,
   onConfigureLocalReader,
   onRescanLocalSessions,
   onFetchLocalSessionDetail,
@@ -127,8 +131,8 @@ export function AgentSessionsView({
     'all' | 'claude' | 'codex' | 'antigravity'
   >('all');
   const [query, setQuery] = useState('');
-  const [selectedLocalId, setSelectedLocalId] = useState<string | null>(null);
-  const [localDetail, setLocalDetail] = useState<LocalSessionDetail | null>(null);
+  const [loadedDetail, setLocalDetail] = useState<LocalSessionDetail | null>(null);
+  const localDetail = loadedDetail?.id === selectedLocalId ? loadedDetail : null;
   const [detailReceivedAtMs, setDetailReceivedAtMs] = useState(0);
   const [detailLoading, setDetailLoading] = useState(false);
   const [expandedTaskIds, setExpandedTaskIds] = useState<Set<string>>(() => new Set());
@@ -185,9 +189,11 @@ export function AgentSessionsView({
     }
     const match = localSessions.find((s) => s.id === selectedLocalId);
     if (!match) {
-      return 'missing';
+      // Not among the newest sessions, so only a new scan can tell whether it changed or is gone.
+      return `missing|${localReader.lastScannedAt}`;
     }
     return [
+      match.title,
       match.status,
       match.taskCount,
       match.lastActivityAt,
@@ -198,12 +204,12 @@ export function AgentSessionsView({
       match.blockedCount,
       match.redactionCount,
     ].join('|');
-  }, [localSessions, selectedLocalId]);
+  }, [localReader.lastScannedAt, localSessions, selectedLocalId]);
 
   // Load and keep selected local session detail synchronized without disturbing user-toggled dropdowns.
   useEffect(() => {
     if (!selectedLocalId || !localReader.enabled) {
-      setSelectedLocalId(null);
+      onSelectLocalSession(null);
       setInspectedFirewallCall(null);
       setDetailLoading(false);
       setLocalDetail(null);
@@ -211,6 +217,7 @@ export function AgentSessionsView({
       loadedDetailIdRef.current = null;
       return;
     }
+    setSelectedMcpGroupId(null);
     let cancelled = false;
     if (loadedRedactionKeyRef.current !== redactionKey) {
       loadedRedactionKeyRef.current = redactionKey;
@@ -243,6 +250,7 @@ export function AgentSessionsView({
   }, [
     localReader.enabled,
     onFetchLocalSessionDetail,
+    onSelectLocalSession,
     redactionKey,
     selectedLocalId,
     selectedSummaryFingerprint,
@@ -328,7 +336,7 @@ export function AgentSessionsView({
     setDetailLoading(true);
     setInspectedFirewallCall(null);
     setExpandedTaskIds(new Set());
-    setSelectedLocalId(sessionId);
+    onSelectLocalSession(sessionId);
   };
 
   const handleRescan = async () => {
@@ -352,7 +360,7 @@ export function AgentSessionsView({
               variant="secondary"
               size="sm"
               onClick={() => {
-                setSelectedLocalId(null);
+                onSelectLocalSession(null);
                 setLocalDetail(null);
                 setExpandedTaskIds(new Set());
               }}
@@ -410,7 +418,7 @@ export function AgentSessionsView({
                   variant="secondary"
                   size="xs"
                   onClick={() => {
-                    setSelectedLocalId(null);
+                    onSelectLocalSession(null);
                     setLocalDetail(null);
                     setExpandedTaskIds(new Set());
                   }}

@@ -133,24 +133,6 @@ export class ModelUsageTally {
     }
   }
 
-  /**
-   * Adds the calls of a transcript, except those `counted` already has from another one. Of two
-   * versions of a call the longer one stays: a response is logged several times while it grows.
-   */
-  public addOnce(calls: ReadonlyMap<string, ModelCall>, counted: Map<string, ModelCall>): void {
-    for (const [id, call] of calls) {
-      const known = counted.get(id);
-      if (known && known.tokens.totalModelTokens >= call.tokens.totalModelTokens) {
-        continue;
-      }
-      if (known) {
-        this.add(known, -1);
-      }
-      this.add(call);
-      counted.set(id, call);
-    }
-  }
-
   public clear(): void {
     this.rows.clear();
   }

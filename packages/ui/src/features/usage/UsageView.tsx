@@ -11,12 +11,14 @@ import {
 } from '../../components/ui';
 import { agentIcon } from '../../lib/domain-icons';
 import { escapeVisualSpoofingText, formatInteger } from '../../lib/format';
+import { findUsageHints, parseLocalDay } from '../../lib/usage-hints';
 import { useNow } from '../../lib/use-now';
 import type { LocalSessionReaderStatus, LocalSubscriptionUsage } from '../../types/studio';
 import { HistoryProgress, isReadingHistory } from '../agent-sessions/HistoryProgress';
 import { ModelTable, PriceNote } from '../agent-sessions/ModelUsageCard';
 import { PlanLimits } from './PlanLimits';
 import { SUBSCRIPTIONS } from './subscriptions';
+import { UsageHints } from './UsageHints';
 
 const METRICS = [
   { id: 'cost', label: 'Cost' },
@@ -27,12 +29,7 @@ export interface UsageViewProps {
   localReader: LocalSessionReaderStatus;
   usage: readonly LocalSubscriptionUsage[];
   onOpenSessions: () => void;
-}
-
-/** The start of a day such as `2026-12-22`, in local time. */
-function parseLocalDay(date: string): Date {
-  // Without a time, `new Date` would read the day as UTC and could give the one before.
-  return new Date(`${date}T00:00`);
+  onOpenSession: (sessionId: string) => void;
 }
 
 function sumCalls({ days }: LocalSubscriptionUsage): number {
@@ -47,7 +44,12 @@ function formatCalls(count: number): string {
   return `${formatInteger(count)} call${count === 1 ? '' : 's'}`;
 }
 
-export function UsageView({ localReader, usage, onOpenSessions }: UsageViewProps) {
+export function UsageView({
+  localReader,
+  usage,
+  onOpenSessions,
+  onOpenSession,
+}: UsageViewProps) {
   const nowMs = useNow();
   if (!localReader.enabled) {
     return (
@@ -71,6 +73,13 @@ export function UsageView({ localReader, usage, onOpenSessions }: UsageViewProps
         <HistoryProgress
           reader={localReader}
           note="Each subscription appears here once all its sessions are read."
+        />
+      )}
+      {usage.length > 0 && !isReadingHistory(localReader) && (
+        <UsageHints
+          hints={findUsageHints(usage, nowMs)}
+          nowMs={nowMs}
+          onOpenSession={onOpenSession}
         />
       )}
       {usage.length > 0 && <WeekCard usage={usage} weekCost={weekCost} nowMs={nowMs} />}

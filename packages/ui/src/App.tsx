@@ -28,6 +28,7 @@ import {
   ProtectionView,
 } from './features/protection/ProtectionView';
 import { TokenXRayView } from './features/token-xray/TokenXRayView';
+import { LimitBadge } from './features/usage/LimitBadge';
 import { UsageView } from './features/usage/UsageView';
 import { formatTokensCompact } from './lib/format';
 import { isProtectionEvent } from './lib/session-grouping';
@@ -72,6 +73,7 @@ export function App() {
   const { resolvedScheme, toggleColorScheme } = useColorScheme();
   const codeInputId = useId();
   const [activeTab, setActiveTab] = useState<StudioTabId>('context');
+  const [openedSessionId, setOpenedSessionId] = useState<string | null>(null);
   const [diagnosticsOpen, setDiagnosticsOpen] = useState(false);
   const [manualCode, setManualCode] = useState('');
   const [approvalModalMinimized, setApprovalModalMinimized] = useState(false);
@@ -177,6 +179,7 @@ export function App() {
         id: 'usage',
         label: 'Usage',
         icon: <ChartColumn />,
+        badge: <LimitBadge usage={snapshot.localUsage ?? []} />,
       },
       {
         id: 'protection',
@@ -199,6 +202,7 @@ export function App() {
     [
       protectionEventsCount,
       sessionsTabBadge,
+      snapshot.localUsage,
       snapshot.pendingApprovals.length,
       stats.activeSchemaTokens,
     ],
@@ -371,6 +375,8 @@ export function App() {
                     localReader={localReader}
                     localSessions={localSessions}
                     redactionKey={redactionKey}
+                    selectedLocalId={openedSessionId}
+                    onSelectLocalSession={setOpenedSessionId}
                     onConfigureLocalReader={store.configureLocalSessionReader}
                     onRescanLocalSessions={store.rescanLocalSessions}
                     onFetchLocalSessionDetail={store.fetchLocalSessionDetail}
@@ -386,6 +392,10 @@ export function App() {
                     localReader={localReader}
                     usage={snapshot.localUsage ?? []}
                     onOpenSessions={() => setActiveTab('sessions')}
+                    onOpenSession={(sessionId) => {
+                      setOpenedSessionId(sessionId);
+                      setActiveTab('sessions');
+                    }}
                   />
                 </ErrorBoundary>
               );

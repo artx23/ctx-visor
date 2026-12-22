@@ -40,7 +40,12 @@ import {
   sanitizeSessionTitle,
   toSafeIsoString,
 } from './title-sanitizer.js';
-import { type SourceUsage, weekStartMs, withFilesOfWeek } from './usage-week.js';
+import {
+  type SessionUsage,
+  type SourceUsage,
+  weekStartMs,
+  withFilesOfWeek,
+} from './usage-week.js';
 
 const MAX_INDEXED_TRANSCRIPT_FILES = 120;
 const MAX_SCANNED_DIR_ENTRIES = 2_500;
@@ -371,6 +376,7 @@ export class ClaudeSessionIndex {
     const transcriptActivityMs = new Map<string, number>();
     const activeSubagentPaths = new Set<string>();
     const countedTranscripts: ClaudeTranscriptAccumulator[] = [];
+    const sessions = new Map<string, SessionUsage>();
 
     for (const item of activeSlice) {
       yield;
@@ -425,9 +431,15 @@ export class ClaudeSessionIndex {
         continue;
       }
 
-      const subagentUsage = new ModelUsageTally();
-      const countedCalls = new Map<string, ModelCall>();
-      subagentUsage.addOnce(acc.sidechainCalls, countedCalls);
+      const subagentCalls = new Map<string, ModelCall>();
+      const addSubagentCalls = (calls: ReadonlyMap<string, ModelCall>) => {
+        for (const [id, call] of calls) {
+          if (!acc.seenMessages.has(id)) {
+            keepLongestCall(subagentCalls, id, call, 0);
+          }
+        }
+      };
+      addSubagentCalls(acc.sidechainCalls);
       for (const filePath of listSubagentFiles(item.filePath)) {
         yield;
         activeSubagentPaths.add(filePath);
@@ -439,9 +451,10 @@ export class ClaudeSessionIndex {
             applySubagentLine(target, line, filePath, options.redactor),
         });
         if (subagent) {
-          subagentUsage.addOnce(subagent.calls, countedCalls);
+          addSubagentCalls(subagent.calls);
         }
       }
+      const subagentUsage = ModelUsageTally.of(subagentCalls.values());
 
       const detail = this.materializeDetail(
         acc,
@@ -456,6 +469,10 @@ export class ClaudeSessionIndex {
       if (activityMs > (transcriptActivityMs.get(detail.id) ?? Number.NEGATIVE_INFINITY)) {
         transcriptActivityMs.set(detail.id, activityMs);
         detailsById.set(detail.id, detail);
+        sessions.set(detail.id, {
+          title: detail.title,
+          tallies: [acc.modelUsage, subagentUsage],
+        });
       }
     }
 
@@ -514,14 +531,15 @@ export class ClaudeSessionIndex {
     if (!detected && options.desktopAllSessions.length === 0) {
       return null;
     }
-    return yield* this.recentCallSteps(countedTranscripts, weekStartMs(nowMs));
+    const calls = yield* this.recentCallSteps(countedTranscripts, weekStartMs(nowMs));
+    return { ...calls, sessions };
   }
 
   /** A resumed or copied session repeats earlier calls in its own file, so ids decide here. */
   private *recentCallSteps(
     transcripts: readonly ClaudeTranscriptAccumulator[],
     sinceMs: number,
-  ): Generator<void, SourceUsage> {
+  ): Generator<void, Pick<SourceUsage, 'chats' | 'subagents'>> {
     const chatCalls = new Map<string, ModelCall>();
     const subagentCalls = new Map<string, ModelCall>();
     for (const transcript of transcripts) {

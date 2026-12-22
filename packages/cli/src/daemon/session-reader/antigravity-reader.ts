@@ -39,7 +39,7 @@ import {
   toSafeIsoString,
   unwrapJsonStringLiteral,
 } from './title-sanitizer.js';
-import { type SourceUsage, withFilesOfWeek } from './usage-week.js';
+import { type SessionUsage, type SourceUsage, withFilesOfWeek } from './usage-week.js';
 
 const MAX_SCANNED_CONVERSATION_DIRS = 500;
 const MAX_INDEXED_TRANSCRIPT_FILES = 120;
@@ -536,6 +536,7 @@ export class AntigravitySessionIndex {
     const activeSubagentPaths = new Set<string>();
     const chats: ModelUsageTally[] = [];
     const subagentUsageByFile = new Map<string, ModelUsageTally>();
+    const sessions = new Map<string, SessionUsage>();
 
     for (const item of activeSlice) {
       yield;
@@ -606,6 +607,10 @@ export class AntigravitySessionIndex {
       const existing = detailsById.get(detail.id);
       if (!existing || detail.lastActivityAt > existing.lastActivityAt) {
         detailsById.set(detail.id, detail);
+        sessions.set(detail.id, {
+          title: detail.title,
+          tallies: [acc.modelUsage, ...subagents],
+        });
       }
     }
 
@@ -615,7 +620,7 @@ export class AntigravitySessionIndex {
       }
     }
 
-    return { chats, subagents: Array.from(subagentUsageByFile.values()) };
+    return { chats, subagents: Array.from(subagentUsageByFile.values()), sessions };
   }
 
   private readSubagentDirMeta(

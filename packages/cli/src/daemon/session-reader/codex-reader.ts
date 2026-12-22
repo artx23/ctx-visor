@@ -39,7 +39,7 @@ import {
   sanitizeSessionTitle,
   toSafeIsoString,
 } from './title-sanitizer.js';
-import { type SourceUsage, withFilesOfWeek } from './usage-week.js';
+import { type SessionUsage, type SourceUsage, withFilesOfWeek } from './usage-week.js';
 
 const MAX_INDEXED_CODEX_FILES = 120;
 const MAX_SCANNED_DIR_ENTRIES = 2_500;
@@ -346,9 +346,22 @@ export class CodexSessionIndex {
       return null;
     }
     const threads = Array.from(threadsById.values());
+    const sessions = new Map<string, SessionUsage & { tallies: ModelUsageTally[] }>();
+    for (const thread of threads) {
+      const root = rootThread(thread, threadsById);
+      if (root.parentThreadId) {
+        // The session that started it is not among the files, and it is none by itself.
+        continue;
+      }
+      const id = `codex:${root.threadId}`;
+      const session = sessions.get(id) ?? { title: detailsById.get(id)?.title ?? '', tallies: [] };
+      session.tallies.push(thread.modelUsage);
+      sessions.set(id, session);
+    }
     return {
       chats: threads.filter((t) => !t.parentThreadId).map((t) => t.modelUsage),
       subagents: threads.filter((t) => t.parentThreadId).map((t) => t.modelUsage),
+      sessions,
       limits,
     };
   }

@@ -17,11 +17,11 @@ import {
   Button,
   Drawer,
   EmptyState,
-  ProgressBar,
   IconChip,
   JsonViewer,
   MetricCard,
   SearchInput,
+  SegmentedControl,
 } from '../../components/ui';
 import { agentIcon } from '../../lib/domain-icons';
 import {
@@ -30,6 +30,7 @@ import {
   formatClockTime,
   formatDurationShort,
   formatInteger,
+  formatRelativeAgo,
   formatTokensCompact,
   REDACTED_PLACEHOLDER_REGEX,
 } from '../../lib/format';
@@ -47,9 +48,17 @@ import type {
   SessionRecord,
   StoredRpcEventRecord,
 } from '../../types/studio';
+import { HistoryProgress, isReadingHistory } from './HistoryProgress';
 import { ModelUsageCard } from './ModelUsageCard';
 
 export { groupAgentSessions, normalizeAgentClientName, type GroupedAgentSession };
+
+const PROVIDER_FILTERS = [
+  { id: 'all', label: 'All' },
+  { id: 'claude', label: 'Claude' },
+  { id: 'codex', label: 'OpenAI Codex' },
+  { id: 'antigravity', label: 'Antigravity' },
+] as const;
 
 function formatClockTimer(durationMs: number): string {
   if (!Number.isFinite(durationMs) || durationMs <= 0) {
@@ -65,27 +74,6 @@ function formatClockTimer(durationMs: number): string {
     return `${String(hours).padStart(2, '0')}:${mm}:${ss}`;
   }
   return `${mm}:${ss}`;
-}
-
-function formatRelativeAgo(iso: string, nowMs: number): string {
-  const parsed = Date.parse(iso);
-  if (!Number.isFinite(parsed)) {
-    return '';
-  }
-  const diffSec = Math.max(0, Math.floor((nowMs - parsed) / 1_000));
-  if (diffSec < 60) {
-    return 'just now';
-  }
-  const mins = Math.floor(diffSec / 60);
-  if (mins < 60) {
-    return `${mins}m ago`;
-  }
-  const hrs = Math.floor(mins / 60);
-  if (hrs < 24) {
-    return `${hrs}h ago`;
-  }
-  const days = Math.floor(hrs / 24);
-  return `${days}d ago`;
 }
 
 function computeActiveModelTokens(tokens: {
@@ -297,9 +285,7 @@ export function AgentSessionsView({
     [filteredLocalSessions],
   );
 
-  const { scanProgress } = localReader;
-  const sessionsTotal = scanProgress?.filesTotal ?? null;
-  const isReadingHistory = scanProgress !== null || localReader.lastScannedAt === null;
+  const isReading = isReadingHistory(localReader);
 
   const inspectedEvents = useMemo(() => {
     if (!inspectedFirewallCall) {
@@ -1075,34 +1061,12 @@ export function AgentSessionsView({
       ) : (
         <div className="flex flex-col gap-4">
           <div className="flex flex-wrap items-center justify-between gap-3">
-            <div
-              role="group"
-              aria-label="Filter by AI assistant"
-              className="inline-flex flex-wrap rounded-md border border-visor-border bg-visor-surface p-0.5"
-            >
-              {(
-                [
-                  { id: 'all', label: 'All' },
-                  { id: 'claude', label: 'Claude' },
-                  { id: 'codex', label: 'OpenAI Codex' },
-                  { id: 'antigravity', label: 'Antigravity' },
-                ] as const
-              ).map((opt) => (
-                <button
-                  key={opt.id}
-                  type="button"
-                  aria-pressed={providerFilter === opt.id}
-                  onClick={() => setProviderFilter(opt.id)}
-                  className={`cursor-pointer rounded px-3 py-1 text-ui font-medium transition-colors ${
-                    providerFilter === opt.id
-                      ? 'bg-visor-elevated text-visor-fg'
-                      : 'text-visor-muted hover:text-visor-fg'
-                  }`}
-                >
-                  {opt.label}
-                </button>
-              ))}
-            </div>
+            <SegmentedControl
+              label="Filter by AI assistant"
+              options={PROVIDER_FILTERS}
+              value={providerFilter}
+              onChange={setProviderFilter}
+            />
 
             <div className="flex flex-wrap items-center gap-2">
               <SearchInput
@@ -1124,28 +1088,11 @@ export function AgentSessionsView({
             </div>
           </div>
 
-          {isReadingHistory && (
-            <div className="flex flex-col gap-2 rounded-lg border border-visor-border bg-visor-surface px-4 py-3">
-              <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
-                <p className="text-sm font-medium text-visor-fg">Reading your session history</p>
-                {scanProgress && sessionsTotal !== null && (
-                  <p className="text-ui tabular-nums text-visor-muted">
-                    Session {formatInteger(scanProgress.filesStarted)} of{' '}
-                    {formatInteger(sessionsTotal)}
-                  </p>
-                )}
-              </div>
-              {scanProgress && sessionsTotal !== null && (
-                <ProgressBar
-                  value={scanProgress.filesStarted}
-                  max={sessionsTotal}
-                  label="Reading session history"
-                />
-              )}
-              <p className="text-ui text-visor-muted">
-                Newest sessions appear first. Approvals and blocking work as usual meanwhile.
-              </p>
-            </div>
+          {isReading && (
+            <HistoryProgress
+              reader={localReader}
+              note="Newest sessions appear first. Approvals and blocking work as usual meanwhile."
+            />
           )}
 
           {workingLocalSessions.length > 0 && (
@@ -1160,7 +1107,7 @@ export function AgentSessionsView({
           )}
 
           {/* An empty list means nothing until the history has been read. */}
-          {!(isReadingHistory && filteredLocalSessions.length === 0) && (
+          {!(isReading && filteredLocalSessions.length === 0) && (
             <section aria-label="Recent sessions" className="flex flex-col gap-2">
               <h2 className="text-sm font-semibold text-visor-fg">
                 Recent sessions ({recentLocalSessions.length})

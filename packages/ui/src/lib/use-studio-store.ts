@@ -117,6 +117,7 @@ const EMPTY_SNAPSHOT: StudioSnapshot = {
   approvalHistory: [],
   localSessionReader: EMPTY_LOCAL_READER,
   localSessions: [],
+  localUsage: [],
   policies: {
     version: 1,
     disabledTools: {},
@@ -463,6 +464,7 @@ export function useStudioStore(): StudioStore {
           ...prev,
           localSessionReader: msg.localSessionReader,
           localSessions: msg.localSessions,
+          localUsage: msg.localUsage,
         }));
       }
     },

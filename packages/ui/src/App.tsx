@@ -1,4 +1,5 @@
 import {
+  ChartColumn,
   Hand,
   Layers,
   MessagesSquare,
@@ -27,13 +28,14 @@ import {
   ProtectionView,
 } from './features/protection/ProtectionView';
 import { TokenXRayView } from './features/token-xray/TokenXRayView';
+import { UsageView } from './features/usage/UsageView';
 import { formatTokensCompact } from './lib/format';
 import { isProtectionEvent } from './lib/session-grouping';
 import { useColorScheme } from './lib/use-color-scheme';
 import { useStudioStore, type ConnectionState } from './lib/use-studio-store';
 import type { LocalSessionReaderStatus } from './types/studio';
 
-type StudioTabId = 'context' | 'sessions' | 'protection';
+type StudioTabId = 'context' | 'sessions' | 'usage' | 'protection';
 
 const FALLBACK_LOCAL_READER: LocalSessionReaderStatus = {
   enabled: false,
@@ -170,6 +172,11 @@ export function App() {
         label: 'Sessions',
         icon: <MessagesSquare />,
         badge: sessionsTabBadge,
+      },
+      {
+        id: 'usage',
+        label: 'Usage',
+        icon: <ChartColumn />,
       },
       {
         id: 'protection',
@@ -368,6 +375,17 @@ export function App() {
                     onRescanLocalSessions={store.rescanLocalSessions}
                     onFetchLocalSessionDetail={store.fetchLocalSessionDetail}
                     onOpenDiagnostics={() => setDiagnosticsOpen(true)}
+                  />
+                </ErrorBoundary>
+              );
+            }
+            if (tabId === 'usage') {
+              return (
+                <ErrorBoundary fallbackTitle="Usage panel error">
+                  <UsageView
+                    localReader={localReader}
+                    usage={snapshot.localUsage ?? []}
+                    onOpenSessions={() => setActiveTab('sessions')}
                   />
                 </ErrorBoundary>
               );

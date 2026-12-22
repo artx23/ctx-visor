@@ -461,6 +461,7 @@ export class DaemonServer {
         this.visorSettings.localSessionReader,
       ),
       localSessions: this.localSessionManager.listSummaries(),
+      localUsage: this.localSessionManager.listUsage(),
       policies: this.policyConfig,
     };
   }
@@ -1446,10 +1447,12 @@ export class DaemonServer {
   private currentLocalSessions(): {
     status: ReturnType<LocalSessionManager['getStatus']>;
     sessions: ReturnType<LocalSessionManager['listSummaries']>;
+    usage: ReturnType<LocalSessionManager['listUsage']>;
   } {
     return {
       status: this.localSessionManager.getStatus(this.visorSettings.localSessionReader),
       sessions: this.localSessionManager.listSummaries(),
+      usage: this.localSessionManager.listUsage(),
     };
   }
 
@@ -1536,12 +1539,13 @@ export class DaemonServer {
   }
 
   private broadcastLocalSessionsIfChanged(): void {
-    const { status, sessions } = this.currentLocalSessions();
+    const { status, sessions, usage } = this.currentLocalSessions();
     const { lastScannedAt, ...comparable } = status;
     const fingerprint = JSON.stringify({
       ...comparable,
       everScanned: lastScannedAt !== null,
       sessions,
+      usage,
     });
     if (fingerprint === this.lastLocalSessionBroadcastHash) {
       return;
@@ -1551,6 +1555,7 @@ export class DaemonServer {
       type: 'local_sessions_updated',
       localSessionReader: status,
       localSessions: sessions,
+      localUsage: usage,
     });
   }
 

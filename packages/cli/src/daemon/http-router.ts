@@ -6,6 +6,7 @@ import type {
   LocalSessionDetail,
   LocalSessionReaderStatus,
   LocalSessionSummary,
+  LocalSubscriptionUsage,
   PendingApprovalItem,
   ServerSummaryRecord,
   StoredRpcEventRecord,
@@ -36,6 +37,7 @@ const MIME_BY_EXT: Record<string, string> = {
 interface LocalSessionsResult {
   status: LocalSessionReaderStatus;
   sessions: LocalSessionSummary[];
+  usage: LocalSubscriptionUsage[];
 }
 
 export interface DaemonHttpController {

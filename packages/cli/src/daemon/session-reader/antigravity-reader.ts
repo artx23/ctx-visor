@@ -39,6 +39,7 @@ import {
   toSafeIsoString,
   unwrapJsonStringLiteral,
 } from './title-sanitizer.js';
+import { type SourceUsage, withFilesOfWeek } from './usage-week.js';
 
 const MAX_SCANNED_CONVERSATION_DIRS = 500;
 const MAX_INDEXED_TRANSCRIPT_FILES = 120;
@@ -395,7 +396,8 @@ function readModelCall(step: Record<string, unknown>, redactor: SecretRedactor):
   // Antigravity has no field for the effort; it is the end of the name: `gemini-4-carbon-high`.
   const name = sanitizeIdentifierOrPath(step.model, redactor, 128);
   const effort = name ? (EFFORT_SUFFIX_RE.exec(name)?.[1] ?? null) : null;
-  return { model: name && name.replace(EFFORT_SUFFIX_RE, ''), effort, tokens };
+  const model = name && name.replace(EFFORT_SUFFIX_RE, '');
+  return { model, effort, atMs: parseEpochMs(step.created_at) ?? 0, tokens };
 }
 
 function applySubagentLine(acc: SubagentTranscript, line: string, redactor: SecretRedactor): void {
@@ -426,7 +428,7 @@ export class AntigravitySessionIndex {
 
   /**
    * Adds every session to `detailsById`, newest first and only once its file is read to the end, so
-   * partly counted sessions are never shown. Returns whether this source exists on the machine.
+   * partly counted sessions are never shown. Returns null when this source is not on the machine.
    */
   public *scanSteps(options: {
     antigravityBrainDir: string | undefined;
@@ -435,22 +437,18 @@ export class AntigravitySessionIndex {
     nowMs: number;
     detailsById: Map<string, LocalSessionDetail>;
     progress: SessionScanProgress;
-  }): Generator<void, boolean> {
+  }): Generator<void, SourceUsage | null> {
     const { nowMs, detailsById, progress } = options;
 
     if (!options.antigravityBrainDir || !existsSync(options.antigravityBrainDir)) {
       this.clear();
-      return false;
+      return null;
     }
 
-    let brainEntries: Dirent[];
-    try {
-      brainEntries = readdirSync(options.antigravityBrainDir, { withFileTypes: true }).filter(
-        (d) => d.isDirectory() && !d.isSymbolicLink() && !d.name.startsWith('.'),
-      );
-    } catch {
-      return true;
-    }
+    // An error here fails the source, and it keeps what it had before.
+    const brainEntries = readdirSync(options.antigravityBrainDir, { withFileTypes: true }).filter(
+      (d) => d.isDirectory() && !d.isSymbolicLink() && !d.name.startsWith('.'),
+    );
 
     const subagentConversationIds = new Set<string>();
     const subagentIdsByConversationId = new Map<string, readonly string[]>();
@@ -524,7 +522,7 @@ export class AntigravitySessionIndex {
     );
     topLevelCandidates.sort((a, b) => b.mtimeMs - a.mtimeMs);
 
-    const activeSlice = topLevelCandidates.slice(0, MAX_INDEXED_TRANSCRIPT_FILES);
+    const activeSlice = withFilesOfWeek(topLevelCandidates, MAX_INDEXED_TRANSCRIPT_FILES, nowMs);
     progress.filesTotal = activeSlice.length;
     const activePaths = new Set(activeSlice.map((c) => c.filePath));
 
@@ -536,6 +534,8 @@ export class AntigravitySessionIndex {
 
     const transcriptPathById = new Map(candidates.map((c) => [c.conversationId, c.filePath]));
     const activeSubagentPaths = new Set<string>();
+    const chats: ModelUsageTally[] = [];
+    const subagentUsageByFile = new Map<string, ModelUsageTally>();
 
     for (const item of activeSlice) {
       yield;
@@ -562,8 +562,10 @@ export class AntigravitySessionIndex {
 
       // Skip background subagent transcripts that have zero explicit user turns.
       if (acc.explicitUserTurnCount === 0) {
+        subagentUsageByFile.set(item.filePath, acc.modelUsage);
         continue;
       }
+      chats.push(acc.modelUsage);
 
       const subagents: ModelUsageTally[] = [];
       // A subagent can start its own. The set grows while it is walked, and visits each one once.
@@ -585,7 +587,9 @@ export class AntigravitySessionIndex {
           applyLine: (target, line) => applySubagentLine(target, line, options.redactor),
         });
         if (subagent) {
-          subagents.push(ModelUsageTally.of(subagent.calls.values()));
+          const usage = ModelUsageTally.of(subagent.calls.values());
+          subagents.push(usage);
+          subagentUsageByFile.set(filePath, usage);
         }
       }
 
@@ -611,7 +615,7 @@ export class AntigravitySessionIndex {
       }
     }
 
-    return true;
+    return { chats, subagents: Array.from(subagentUsageByFile.values()) };
   }
 
   private readSubagentDirMeta(

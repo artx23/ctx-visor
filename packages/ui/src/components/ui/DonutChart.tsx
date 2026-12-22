@@ -42,7 +42,8 @@ export function formatSharePct(value: number, total: number): string {
   if (pct === 0) {
     return '<1%';
   }
-  return pct === 100 && value < total ? '>99%' : `${pct}%`;
+  // Sums of the same numbers in another order can differ in the last digit.
+  return pct === 100 && total - value > total * 1e-9 ? '>99%' : `${pct}%`;
 }
 
 export function DonutChart({

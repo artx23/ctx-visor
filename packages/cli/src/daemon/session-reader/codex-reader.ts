@@ -2,6 +2,7 @@ import { existsSync, lstatSync, readdirSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import type { SecretRedactor } from '../../engines/secret-redactor.js';
 import type {
+  LocalPlanLimits,
   LocalSessionDetail,
   LocalSessionTask,
   LocalSessionTokenBreakdown,
@@ -38,6 +39,7 @@ import {
   sanitizeSessionTitle,
   toSafeIsoString,
 } from './title-sanitizer.js';
+import { type SourceUsage, withFilesOfWeek } from './usage-week.js';
 
 const MAX_INDEXED_CODEX_FILES = 120;
 const MAX_SCANNED_DIR_ENTRIES = 2_500;
@@ -103,6 +105,7 @@ interface CodexRolloutAccumulator {
   usesPerResponseRecords: boolean;
   lastCumulative: CumulativeUsageSnapshot;
   modelUsage: ModelUsageTally;
+  limits: LocalPlanLimits | null;
   seenResponseIds: Map<string, { taskNumber: number; call: ModelCall }>;
   tokens: LocalSessionTokenBreakdown;
   tasks: CodexMutableTask[];
@@ -128,7 +131,11 @@ function* collectCodexRolloutFiles(
   let entries;
   try {
     entries = readdirSync(dir, { withFileTypes: true });
-  } catch {
+  } catch (error) {
+    if (depth === 0) {
+      // Fails the scan, which keeps what this source had before.
+      throw error;
+    }
     return;
   }
 
@@ -162,6 +169,40 @@ function* collectCodexRolloutFiles(
   }
 }
 
+function readPlanLimits(
+  raw: unknown,
+  tsMs: number,
+  redactor: SecretRedactor,
+): LocalPlanLimits | null {
+  const limits = asRecord(raw);
+  // Any other id is a limit of a single feature or model, not of the plan.
+  if (!limits || (limits.limit_id ?? 'codex') !== 'codex') {
+    return null;
+  }
+  const windows = [limits.primary, limits.secondary].flatMap((value) => {
+    const window = asRecord(value);
+    const windowMinutes = toNonNegInt(window?.window_minutes);
+    const resetsAtMs = parseEpochMs(window?.resets_at);
+    const usedPercent = window?.used_percent;
+    if (!windowMinutes || resetsAtMs === null || typeof usedPercent !== 'number') {
+      return [];
+    }
+    return {
+      windowMinutes,
+      usedPercent: Math.min(100, Math.max(0, usedPercent)),
+      resetsAt: toSafeIsoString(resetsAtMs),
+    };
+  });
+  if (windows.length === 0) {
+    return null;
+  }
+  return {
+    plan: sanitizeIdentifierOrPath(limits.plan_type, redactor, 32),
+    reportedAt: toSafeIsoString(tsMs),
+    windows,
+  };
+}
+
 /** The thread a user started that led to this one, or the thread itself. */
 function rootThread(
   thread: CodexRolloutAccumulator,
@@ -193,7 +234,7 @@ export class CodexSessionIndex {
 
   /**
    * Adds every session to `detailsById`, newest first and only once its file is read to the end, so
-   * partly counted sessions are never shown. Returns whether this source exists on the machine.
+   * partly counted sessions are never shown. Returns null when this source is not on the machine.
    */
   public *scanSteps(options: {
     codexHomeDir: string | undefined;
@@ -202,12 +243,12 @@ export class CodexSessionIndex {
     nowMs: number;
     detailsById: Map<string, LocalSessionDetail>;
     progress: SessionScanProgress;
-  }): Generator<void, boolean> {
+  }): Generator<void, SourceUsage | null> {
     const { nowMs, detailsById, progress } = options;
 
     if (!options.codexHomeDir || !existsSync(options.codexHomeDir)) {
       this.clear();
-      return false;
+      return null;
     }
 
     yield* this.syncSessionIndexTitles(options.codexHomeDir, options.redactor, nowMs);
@@ -222,7 +263,7 @@ export class CodexSessionIndex {
     }
 
     candidateFiles.sort((a, b) => b.mtimeMs - a.mtimeMs);
-    const activeSlice = candidateFiles.slice(0, MAX_INDEXED_CODEX_FILES);
+    const activeSlice = withFilesOfWeek(candidateFiles, MAX_INDEXED_CODEX_FILES, nowMs);
     progress.filesTotal = activeSlice.length;
     const activeSet = new Set(activeSlice.map((f) => f.filePath));
 
@@ -233,6 +274,7 @@ export class CodexSessionIndex {
     }
 
     const threadsById = new Map<string, CodexRolloutAccumulator>();
+    let limits: LocalPlanLimits | null = null;
     for (const item of activeSlice) {
       yield;
       progress.filesStarted += 1;
@@ -261,6 +303,7 @@ export class CodexSessionIndex {
           usesPerResponseRecords: false,
           lastCumulative: { inputTokens: 0, cachedInputTokens: 0, outputTokens: 0 },
           modelUsage: new ModelUsageTally(),
+          limits: null,
           seenResponseIds: new Map(),
           tokens: emptyTokenBreakdown(),
           tasks: [],
@@ -279,6 +322,9 @@ export class CodexSessionIndex {
       if (!acc) {
         continue;
       }
+      if (acc.limits && acc.limits.reportedAt > (limits?.reportedAt ?? '')) {
+        limits = acc.limits;
+      }
 
       const indexMeta = this.indexTitles.get(acc.threadId);
       if (acc.totalTaskCount === 0 && acc.tokens.totalModelTokens === 0 && !indexMeta) {
@@ -292,33 +338,39 @@ export class CodexSessionIndex {
         detailsById.set(detail.id, detail);
         threadsById.set(acc.threadId, acc);
         // After every file, because results are also published while the scan is running.
-        this.countBackgroundThreads(threadsById, detailsById);
+        this.countBackgroundThreads(rootThread(acc, threadsById), threadsById, detailsById);
       }
     }
 
-    return detected;
+    if (!detected) {
+      return null;
+    }
+    const threads = Array.from(threadsById.values());
+    return {
+      chats: threads.filter((t) => !t.parentThreadId).map((t) => t.modelUsage),
+      subagents: threads.filter((t) => t.parentThreadId).map((t) => t.modelUsage),
+      limits,
+    };
   }
 
   /** Codex keeps subagents and automatic reviews in files of their own; adds them to their session. */
   private countBackgroundThreads(
+    root: CodexRolloutAccumulator,
     threadsById: ReadonlyMap<string, CodexRolloutAccumulator>,
     detailsById: ReadonlyMap<string, LocalSessionDetail>,
   ): void {
-    const usageByRoot = new Map<CodexRolloutAccumulator, ModelUsageTally[]>();
+    const subagents: ModelUsageTally[] = [];
     for (const thread of threadsById.values()) {
-      const root = rootThread(thread, threadsById);
       const detail = detailsById.get(`codex:${thread.threadId}`);
-      if (root !== thread && detail) {
+      if (detail && thread !== root && rootThread(thread, threadsById) === root) {
         detail.parentSessionId = `codex:${root.threadId}`;
-        usageByRoot.set(root, [...(usageByRoot.get(root) ?? []), thread.modelUsage]);
+        subagents.push(thread.modelUsage);
       }
     }
-    for (const [root, subagents] of usageByRoot) {
-      const detail = detailsById.get(`codex:${root.threadId}`);
-      if (detail) {
-        detail.tokens = sumTokens(root.tokens, subagents);
-        detail.modelUsage = summarizeModelUsage(root.modelUsage, subagents);
-      }
+    const detail = detailsById.get(`codex:${root.threadId}`);
+    if (detail && subagents.length > 0) {
+      detail.tokens = sumTokens(root.tokens, subagents);
+      detail.modelUsage = summarizeModelUsage(root.modelUsage, subagents);
     }
   }
 
@@ -492,6 +544,10 @@ export class CodexSessionIndex {
       }
 
       const isCopied = typeof obj.ordinal === 'number' && obj.ordinal < acc.ownHistoryStart;
+      if (evtType === 'token_count' && !isCopied) {
+        acc.limits = readPlanLimits(payload.rate_limits, tsMs, redactor) ?? acc.limits;
+      }
+
       if (evtType === 'token_count' && !acc.usesPerResponseRecords) {
         const info =
           payload.info && typeof payload.info === 'object' && !Array.isArray(payload.info)
@@ -542,7 +598,12 @@ export class CodexSessionIndex {
           if (delta.totalModelTokens > 0 && !isCopied) {
             addTokensMutable(acc.tokens, delta, 1);
             // Codex reports the running total after every response, so each growth is one call.
-            acc.modelUsage.add({ model: acc.model, effort: acc.effort, tokens: delta });
+            acc.modelUsage.add({
+              model: acc.model,
+              effort: acc.effort,
+              atMs: tsMs,
+              tokens: delta,
+            });
             let current = acc.tasks[acc.tasks.length - 1];
             if (!current) {
               this.openNewTask(acc, 'Codex run', false, tsMs);
@@ -774,6 +835,7 @@ export class CodexSessionIndex {
     const call: ModelCall = {
       model: sanitizeIdentifierOrPath(rec.model, redactor, 128) ?? (prev?.call ?? acc).model,
       effort: (prev?.call ?? acc).effort,
+      atMs: prev?.call.atMs ?? tsMs,
       tokens: nextTokens,
     };
     acc.seenResponseIds.set(respId, { taskNumber: targetTaskNum, call });

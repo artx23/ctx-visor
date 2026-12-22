@@ -258,6 +258,30 @@ export interface LocalSessionDetail extends LocalSessionSummary {
   modelUsage: LocalModelUsage[];
 }
 
+/** One usage limit of a plan. It fills up for `windowMinutes` and is empty again at `resetsAt`. */
+export interface LocalPlanLimitWindow {
+  windowMinutes: number;
+  usedPercent: number;
+  resetsAt: string;
+}
+
+/** Limits as the provider last reported them. They cover the whole account, not this machine. */
+export interface LocalPlanLimits {
+  plan: string | null;
+  reportedAt: string;
+  windows: LocalPlanLimitWindow[];
+}
+
+/** Use of one subscription in the last seven calendar days, over all sessions and subagents. */
+export interface LocalSubscriptionUsage {
+  source: 'claude' | 'codex' | 'antigravity';
+  /** Oldest first, today last. `listPriceUsd` leaves out models without a public price. */
+  days: Array<{ date: string; callCount: number; listPriceUsd: number }>;
+  models: LocalModelUsage[];
+  /** Null when the transcripts of this source say nothing about limits. */
+  limits: LocalPlanLimits | null;
+}
+
 export interface LocalSessionReaderStatus {
   enabled: boolean;
   claudeEnabled: boolean;
@@ -299,6 +323,8 @@ export interface StudioSnapshot {
   approvalHistory?: ResolvedApprovalRecord[];
   localSessionReader?: LocalSessionReaderStatus;
   localSessions?: LocalSessionSummary[];
+  /** Has an entry for every source that was read to the end. */
+  localUsage?: LocalSubscriptionUsage[];
   policies: PolicyConfig;
 }
 
@@ -351,4 +377,5 @@ export type DaemonToUiMessage =
       type: 'local_sessions_updated';
       localSessionReader: LocalSessionReaderStatus;
       localSessions: LocalSessionSummary[];
+      localUsage: LocalSubscriptionUsage[];
     };

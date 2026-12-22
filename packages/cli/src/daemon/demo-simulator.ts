@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { mkdirSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { WebSocket } from 'ws';
 import { isToolDisabled } from '../engines/policy-store.js';
 import type { ToolCatalogEntry } from '../proxy/stdio-proxy.js';
@@ -845,6 +845,182 @@ export class DemoSimulator {
   }
 }
 
+interface DemoPastSession {
+  agent: 'claude' | 'codex' | 'antigravity';
+  daysAgo: number;
+  title: string;
+  model: string;
+  effort: string;
+  callCount: number;
+}
+
+const DEMO_PAST_SESSIONS: readonly DemoPastSession[] = [
+  {
+    agent: 'claude',
+    daysAgo: 1,
+    title: 'Move the report export to a background job',
+    model: 'claude-opus-5-6',
+    effort: 'high',
+    callCount: 9,
+  },
+  {
+    agent: 'codex',
+    daysAgo: 1,
+    title: 'Fix flaky checkout tests',
+    model: 'gpt-6.3-astra',
+    effort: 'medium',
+    callCount: 7,
+  },
+  {
+    agent: 'claude',
+    daysAgo: 2,
+    title: 'Add a rate limit to the public API',
+    model: 'claude-sonnet-5-6',
+    effort: 'medium',
+    callCount: 14,
+  },
+  {
+    agent: 'antigravity',
+    daysAgo: 2,
+    title: 'Compare the two dashboard layouts',
+    model: 'gemini-4-carbon',
+    effort: 'high',
+    callCount: 8,
+  },
+  {
+    agent: 'codex',
+    daysAgo: 3,
+    title: 'Upgrade the payment SDK',
+    model: 'gpt-6.3-astra',
+    effort: 'high',
+    callCount: 12,
+  },
+  {
+    agent: 'claude',
+    daysAgo: 5,
+    title: 'Find why nightly imports are slow',
+    model: 'claude-opus-5-6',
+    effort: 'xhigh',
+    callCount: 16,
+  },
+  {
+    agent: 'codex',
+    daysAgo: 6,
+    title: 'Write migration notes for the billing tables',
+    model: 'gpt-6.2-sol',
+    effort: 'low',
+    callCount: 6,
+  },
+];
+
+/** Smaller sessions of the past days, so the weekly usage has something to compare. */
+function seedDemoWeek(dirs: {
+  claudeProjectsDir: string;
+  codexDayDir: string;
+  antigravityBrainDir: string;
+  nowMs: number;
+}): void {
+  DEMO_PAST_SESSIONS.forEach((session, index) => {
+    const { agent, title, model, effort, callCount } = session;
+    const id = `44444444-0000-4000-8000-${String(index).padStart(12, '0')}`;
+    const at = (step: number) =>
+      new Date(dirs.nowMs - session.daysAgo * 86_400_000 - (callCount - step) * 20_000);
+    const calls = Array.from({ length: callCount }, (_, call) => ({
+      at: at(call).toISOString(),
+      input: 2_600,
+      cached: 14_000 + call * 3_000,
+      output: 700,
+    }));
+    const startedAt = at(-1).toISOString();
+
+    let path: string;
+    let entries: unknown[];
+    if (agent === 'claude') {
+      path = join(dirs.claudeProjectsDir, '-Users-dev-Documents-storefront', `${id}.jsonl`);
+      entries = [
+        {
+          type: 'user',
+          sessionId: id,
+          cwd: '/Users/dev/Documents/storefront',
+          timestamp: startedAt,
+          message: { role: 'user', content: title },
+        },
+        ...calls.map((call, callIndex) => ({
+          type: 'assistant',
+          sessionId: id,
+          timestamp: call.at,
+          effort,
+          message: {
+            id: `msg_demo_${index}_${callIndex}`,
+            model,
+            usage: {
+              input_tokens: 400,
+              cache_read_input_tokens: call.cached,
+              cache_creation_input_tokens: call.input,
+              output_tokens: call.output,
+            },
+            content: [{ type: 'text', text: 'Done.' }],
+          },
+        })),
+      ];
+    } else if (agent === 'codex') {
+      path = join(dirs.codexDayDir, `rollout-2026-12-21T09-00-00-${id}.jsonl`);
+      entries = [
+        {
+          timestamp: startedAt,
+          type: 'session_meta',
+          payload: { id, timestamp: startedAt, cwd: '/workspace/checkout-service' },
+        },
+        { timestamp: startedAt, type: 'turn_context', payload: { model, effort } },
+        {
+          timestamp: startedAt,
+          type: 'event_msg',
+          payload: { type: 'user_message', message: title },
+        },
+        ...calls.map((call, callIndex) => ({
+          timestamp: call.at,
+          type: 'token_usage_record',
+          payload: {
+            response_id: `resp_demo_${index}_${callIndex}`,
+            model,
+            usage: {
+              input_tokens: call.input + call.cached,
+              cached_input_tokens: call.cached,
+              output_tokens: call.output,
+            },
+          },
+        })),
+      ];
+    } else {
+      const logsDir = join(dirs.antigravityBrainDir, id, '.system_generated', 'logs');
+      path = join(logsDir, 'transcript.jsonl');
+      entries = [
+        {
+          step_index: 0,
+          source: 'USER_EXPLICIT',
+          type: 'USER_INPUT',
+          status: 'DONE',
+          created_at: startedAt,
+          content: `<USER_REQUEST>${title}</USER_REQUEST>`,
+        },
+        ...calls.map((call, callIndex) => ({
+          step_index: callIndex + 1,
+          source: 'MODEL',
+          type: 'PLANNER_RESPONSE',
+          status: 'DONE',
+          created_at: call.at,
+          model: `${model}-${effort}`,
+          input_tokens: call.input,
+          cache_read_tokens: call.cached,
+          output_tokens: call.output,
+        })),
+      ];
+    }
+    mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+    writeFileSync(path, `${entries.map((entry) => JSON.stringify(entry)).join('\n')}\n`, 'utf8');
+  });
+}
+
 export function seedDemoLocalSessions(demoHomeDir: string): {
   claudeProjectsDir: string;
   claudeDesktopDir: string;
@@ -1185,6 +1361,20 @@ export function seedDemoLocalSessions(demoHomeDir: string): {
             output_tokens: 2680,
           },
         },
+        rate_limits: {
+          limit_id: 'codex',
+          plan_type: 'plus',
+          primary: {
+            used_percent: 78,
+            window_minutes: 300,
+            resets_at: Math.round((nowMs + 95 * 60_000) / 1_000),
+          },
+          secondary: {
+            used_percent: 41,
+            window_minutes: 10_080,
+            resets_at: Math.round((nowMs + 4.2 * 86_400_000) / 1_000),
+          },
+        },
       },
     }),
   ];
@@ -1193,6 +1383,8 @@ export function seedDemoLocalSessions(demoHomeDir: string): {
     `${codexLines.join('\n')}\n`,
     'utf8',
   );
+
+  seedDemoWeek({ claudeProjectsDir, codexDayDir, antigravityBrainDir, nowMs });
 
   const antigravitySubagentId = '22222222-3333-4444-8555-666666666666';
   const antigravitySubagentLogsDir = join(

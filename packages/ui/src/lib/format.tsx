@@ -5,6 +5,7 @@ export {
   formatClockTime,
   formatDurationShort,
   formatInteger,
+  formatRelativeAgo,
   formatTimeHms,
   formatTokensCompact,
   REDACTED_PLACEHOLDER_REGEX,

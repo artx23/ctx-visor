@@ -467,6 +467,7 @@ describe('model calls, effort and subagents of local sessions', () => {
       estimateCallCost({
         model,
         effort: null,
+        atMs: 0,
         tokens: {
           newInputTokens: tokens.input ?? 0,
           cacheReadTokens: tokens.cached ?? 0,

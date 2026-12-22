@@ -121,7 +121,7 @@ export function ModelUsageCard({ session, modelUsage, onOpenParent }: ModelUsage
   );
 }
 
-function ModelTable({
+export function ModelTable({
   modelUsage,
   costShare,
 }: {
@@ -239,14 +239,15 @@ function EffortList({ usage }: { usage: LocalModelUsage }) {
   );
 }
 
-function PriceNote({ modelUsage }: { modelUsage: readonly LocalModelUsage[] }) {
+export function PriceNote({ modelUsage }: { modelUsage: readonly LocalModelUsage[] }) {
   const unpriced = modelUsage.filter((usage) => !usage.listPrice);
   const sumTokens = (usages: readonly LocalModelUsage[]) =>
     usages.reduce((sum, usage) => sum + usage.tokens.totalModelTokens, 0);
   const leftOutShare = formatSharePct(sumTokens(unpriced), sumTokens(modelUsage));
-  const leftOutNames = unpriced
-    .map((usage) => (usage.model ? modelName(usage) : 'calls with no model name'))
-    .join(', ');
+  const names = unpriced.map((usage) =>
+    usage.model ? modelName(usage) : 'calls with no model name',
+  );
+  const leftOutNames = Array.from(new Set(names)).join(', ');
   return (
     <p className="mt-3 text-ui text-visor-muted">
       Cost is an estimate from public API prices, not your subscription quota.

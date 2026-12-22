@@ -48,6 +48,27 @@ export function formatDurationShort(ms: number): string {
   return `${hr}h ${remMin}m`;
 }
 
+export function formatRelativeAgo(iso: string, nowMs: number): string {
+  const parsed = Date.parse(iso);
+  if (!Number.isFinite(parsed)) {
+    return '';
+  }
+  const diffSec = Math.max(0, Math.floor((nowMs - parsed) / 1_000));
+  if (diffSec < 60) {
+    return 'just now';
+  }
+  const mins = Math.floor(diffSec / 60);
+  if (mins < 60) {
+    return `${mins}m ago`;
+  }
+  const hrs = Math.floor(mins / 60);
+  if (hrs < 24) {
+    return `${hrs}h ago`;
+  }
+  const days = Math.floor(hrs / 24);
+  return `${days}d ago`;
+}
+
 /** Local wall-clock time without milliseconds, for lists meant to be read rather than debugged. */
 export function formatClockTime(iso: string): string {
   return formatTimeHms(iso).replace(/\.\d{3}$/, '');

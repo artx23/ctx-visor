@@ -1,4 +1,4 @@
-import { existsSync, lstatSync, readdirSync, type Dirent } from 'node:fs';
+import { existsSync, lstatSync, readdirSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import type { SecretRedactor } from '../../engines/secret-redactor.js';
 import type {
@@ -40,14 +40,17 @@ import {
   sanitizeSessionTitle,
   toSafeIsoString,
 } from './title-sanitizer.js';
+import { type SourceUsage, weekStartMs, withFilesOfWeek } from './usage-week.js';
 
 const MAX_INDEXED_TRANSCRIPT_FILES = 120;
 const MAX_SCANNED_DIR_ENTRIES = 2_500;
 const FAST_BULK_TOOL_RESULT_THRESHOLD = 131_072;
 const MAX_RETAINED_TASKS_PER_SESSION = 160;
 const MAX_RETAINED_STEPS_PER_TASK = 120;
-const MAX_SEEN_MESSAGE_IDS = 5_000;
+/** More than one session can call in a week, because the weekly totals are made from these. */
+const MAX_SEEN_MESSAGE_IDS = 20_000;
 const MAX_SUBAGENT_FILES_PER_SESSION = 256;
+const TALLY_CALLS_PER_STEP = 1_000;
 const OPEN_TURN_STALE_IDLE_MS = 90_000;
 const OPEN_STEP_WORKING_WINDOW_MS = 300_000;
 const MAX_ACTIVE_EVENT_GAP_MS = 5 * 60_000;
@@ -176,6 +179,7 @@ function readModelCall(entry: Record<string, unknown>, redactor: SecretRedactor)
   return {
     model: sanitizeIdentifierOrPath(msg.model, redactor, 128),
     effort: parseEffort(entry.effort),
+    atMs: parseEpochMs(entry.timestamp) ?? 0,
     tokens,
     hourCacheWriteTokens: toNonNegInt(asRecord(usage.cache_creation)?.ephemeral_1h_input_tokens),
     isFast: usage.speed === 'fast',
@@ -229,6 +233,35 @@ function applySubagentLine(
   }
 }
 
+/** Adds a call made since `sinceMs`, unless a longer version of it is there already. */
+function keepLongestCall(
+  calls: Map<string, ModelCall>,
+  id: string,
+  call: ModelCall,
+  sinceMs: number,
+): void {
+  const known = calls.get(id);
+  if (
+    call.atMs >= sinceMs &&
+    !(known && known.tokens.totalModelTokens >= call.tokens.totalModelTokens)
+  ) {
+    calls.set(id, call);
+  }
+}
+
+function* tallySteps(calls: Iterable<ModelCall>): Generator<void, ModelUsageTally> {
+  const tally = new ModelUsageTally();
+  let count = 0;
+  for (const call of calls) {
+    tally.add(call);
+    count += 1;
+    if (count % TALLY_CALLS_PER_STEP === 0) {
+      yield;
+    }
+  }
+  return tally;
+}
+
 export class ClaudeSessionIndex {
   private readonly byFile = new Map<string, ClaudeTranscriptAccumulator>();
   private readonly subagentsByFile = new Map<string, SubagentTranscript>();
@@ -240,7 +273,7 @@ export class ClaudeSessionIndex {
 
   /**
    * Adds every session to `detailsById`, newest first and only once its file is read to the end, so
-   * partly counted sessions are never shown. Returns whether this source exists on the machine.
+   * partly counted sessions are never shown. Returns null when this source is not on the machine.
    */
   public *scanSteps(options: {
     claudeProjectsDir: string | undefined;
@@ -252,7 +285,7 @@ export class ClaudeSessionIndex {
     nowMs: number;
     detailsById: Map<string, LocalSessionDetail>;
     progress: SessionScanProgress;
-  }): Generator<void, boolean> {
+  }): Generator<void, SourceUsage | null> {
     const { nowMs, detailsById, progress } = options;
     let detected = false;
 
@@ -261,14 +294,10 @@ export class ClaudeSessionIndex {
 
     if (options.claudeProjectsDir && existsSync(options.claudeProjectsDir)) {
       detected = true;
-      let projectDirs: Dirent[];
-      try {
-        projectDirs = readdirSync(options.claudeProjectsDir, { withFileTypes: true }).filter(
-          (d) => d.isDirectory() && !d.isSymbolicLink(),
-        );
-      } catch {
-        projectDirs = [];
-      }
+      // Fails the scan when it cannot be read, which keeps what this source had before.
+      const projectDirs = readdirSync(options.claudeProjectsDir, { withFileTypes: true }).filter(
+        (d) => d.isDirectory() && !d.isSymbolicLink(),
+      );
 
       // Recently used projects first, so the scan budget never runs out before the active ones.
       const projectPaths: Array<{ path: string; mtimeMs: number }> = [];
@@ -324,9 +353,11 @@ export class ClaudeSessionIndex {
       }
       return b.mtimeMs - a.mtimeMs;
     });
-    const activeSlice = candidateFiles
-      .slice(0, MAX_INDEXED_TRANSCRIPT_FILES)
-      .sort((a, b) => b.mtimeMs - a.mtimeMs);
+    const activeSlice = withFilesOfWeek(
+      candidateFiles,
+      MAX_INDEXED_TRANSCRIPT_FILES,
+      nowMs,
+    ).sort((a, b) => b.mtimeMs - a.mtimeMs);
     progress.filesTotal = activeSlice.length;
     const activePaths = new Set(activeSlice.map((f) => f.filePath));
 
@@ -339,6 +370,7 @@ export class ClaudeSessionIndex {
     const matchedCliSessionIds = new Set<string>();
     const transcriptActivityMs = new Map<string, number>();
     const activeSubagentPaths = new Set<string>();
+    const countedTranscripts: ClaudeTranscriptAccumulator[] = [];
 
     for (const item of activeSlice) {
       yield;
@@ -375,6 +407,7 @@ export class ClaudeSessionIndex {
       if (options.deletedSessionIds.has(acc.sessionId)) {
         continue;
       }
+      countedTranscripts.push(acc);
 
       const desktopMeta =
         options.desktopByCliSessionId.get(acc.sessionId) ??
@@ -478,7 +511,41 @@ export class ClaudeSessionIndex {
       });
     }
 
-    return detected || options.desktopAllSessions.length > 0;
+    if (!detected && options.desktopAllSessions.length === 0) {
+      return null;
+    }
+    return yield* this.recentCallSteps(countedTranscripts, weekStartMs(nowMs));
+  }
+
+  /** A resumed or copied session repeats earlier calls in its own file, so ids decide here. */
+  private *recentCallSteps(
+    transcripts: readonly ClaudeTranscriptAccumulator[],
+    sinceMs: number,
+  ): Generator<void, SourceUsage> {
+    const chatCalls = new Map<string, ModelCall>();
+    const subagentCalls = new Map<string, ModelCall>();
+    for (const transcript of transcripts) {
+      yield;
+      for (const [id, { call }] of transcript.seenMessages) {
+        keepLongestCall(chatCalls, id, call, sinceMs);
+      }
+      for (const [id, call] of transcript.sidechainCalls) {
+        keepLongestCall(subagentCalls, id, call, sinceMs);
+      }
+    }
+    for (const transcript of this.subagentsByFile.values()) {
+      yield;
+      for (const [id, call] of transcript.calls) {
+        keepLongestCall(subagentCalls, id, call, sinceMs);
+      }
+    }
+    for (const id of chatCalls.keys()) {
+      subagentCalls.delete(id);
+    }
+    return {
+      chats: [yield* tallySteps(chatCalls.values())],
+      subagents: [yield* tallySteps(subagentCalls.values())],
+    };
   }
 
   private applyTranscriptLine(
@@ -688,7 +755,7 @@ export class ClaudeSessionIndex {
         return;
       }
       const call = readModelCall(obj, redactor);
-      const callId = messageId(obj) ?? `synthetic-${(acc.syntheticMsgSeq += 1)}`;
+      const callId = messageId(obj) ?? `${acc.filePath}#${(acc.syntheticMsgSeq += 1)}`;
       if (obj.isSidechain === true) {
         if (call) {
           acc.sidechainCalls.set(callId, call);

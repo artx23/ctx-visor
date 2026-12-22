@@ -12,6 +12,13 @@ export { MetricCard, type MetricCardProps } from './MetricCard';
 export { ModalDialog, type ModalDialogProps } from './ModalDialog';
 export { ProgressBar, type ProgressBarProps } from './ProgressBar';
 export { SearchInput, type SearchInputProps } from './SearchInput';
+export { SegmentedControl, type SegmentedControlProps } from './SegmentedControl';
 export { SplitPane, type SplitPaneProps } from './SplitPane';
+export {
+  StackedColumns,
+  type ColumnSeries,
+  type StackedColumn,
+  type StackedColumnsProps,
+} from './StackedColumns';
 export { Switch, type SwitchProps } from './Switch';
 export { Tabs, type TabDefinition, type TabsProps } from './Tabs';

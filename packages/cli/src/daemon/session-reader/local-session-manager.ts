@@ -8,6 +8,7 @@ import type {
   LocalSessionProvider,
   LocalSessionReaderStatus,
   LocalSessionSummary,
+  LocalSubscriptionUsage,
   LocalTaskStep,
   SessionRecord,
   StoredRpcEventRecord,
@@ -18,6 +19,7 @@ import { ClaudeDesktopMetaCache } from './claude-desktop-meta.js';
 import { ClaudeSessionIndex } from './claude-reader.js';
 import { CodexSessionIndex } from './codex-reader.js';
 import type { SessionScanProgress } from './scan-progress.js';
+import { type SourceUsage, summarizeWeek } from './usage-week.js';
 
 const MAX_RETURNED_SUMMARIES = 100;
 const STEP_CORRELATION_PRE_WINDOW_MS = 5_000;
@@ -138,7 +140,9 @@ function classifyProxyClientFamily(clientName?: string | null): ProxyClientFamil
   return 'any';
 }
 
-function providerFamily(provider: LocalSessionProvider): 'claude' | 'codex' | 'antigravity' {
+type SourceFamily = LocalSubscriptionUsage['source'];
+
+function providerFamily(provider: LocalSessionProvider): SourceFamily {
   if (provider === 'codex') {
     return 'codex';
   }
@@ -306,7 +310,7 @@ function claimNearestCall(open: OpenMcpStep, closeOnly: boolean): void {
 }
 
 interface ScannedSource {
-  family: 'claude' | 'codex' | 'antigravity';
+  family: SourceFamily;
   progress: SessionScanProgress;
   steps: Generator<void, void>;
   state: 'running' | 'done' | 'failed';
@@ -333,6 +337,7 @@ export class LocalSessionManager {
   private readonly antigravityIndex = new AntigravitySessionIndex();
   private detailsById = new Map<string, LocalSessionDetail>();
   private summaries: LocalSessionSummary[] = [];
+  private readonly usageBySource = new Map<SourceFamily, LocalSubscriptionUsage>();
   private lastScannedAt: string | null = null;
   private scanProgress: LocalSessionReaderStatus['scanProgress'] = null;
   private scanEpoch = 0;
@@ -352,6 +357,7 @@ export class LocalSessionManager {
     this.dropIndexes();
     this.detailsById = new Map();
     this.summaries = [];
+    this.usageBySource.clear();
     this.lastScannedAt = null;
   }
 
@@ -385,12 +391,15 @@ export class LocalSessionManager {
     if (!settings.claude) {
       this.desktopMetaCache.clear();
       this.claudeIndex.clear();
+      this.usageBySource.delete('claude');
     }
     if (!settings.codex) {
       this.codexIndex.clear();
+      this.usageBySource.delete('codex');
     }
     if (!settings.antigravity) {
       this.antigravityIndex.clear();
+      this.usageBySource.delete('antigravity');
     }
     const isSourceOn = ({ provider }: LocalSessionSummary) => settings[providerFamily(provider)];
     this.detailsById = new Map(
@@ -494,30 +503,41 @@ export class LocalSessionManager {
       this.roots.claudeDesktopDir,
       shared.redactor,
     );
-    const detected = yield* this.claudeIndex.scanSteps({
+    const usage = yield* this.claudeIndex.scanSteps({
       ...shared,
       claudeProjectsDir: this.roots.claudeProjectsDir,
       desktopByCliSessionId: desktop.byCliSessionId,
       desktopAllSessions: desktop.allSessions,
       deletedSessionIds: desktop.deletedSessionIds,
     });
-    this.claudeDetected ||= detected;
+    this.claudeDetected ||= usage !== null;
+    this.setUsage('claude', usage, shared.nowMs);
   }
 
   private *scanCodex(shared: SharedScanInput): Generator<void, void> {
-    const detected = yield* this.codexIndex.scanSteps({
+    const usage = yield* this.codexIndex.scanSteps({
       ...shared,
       codexHomeDir: this.roots.codexHomeDir,
     });
-    this.codexDetected ||= detected;
+    this.codexDetected ||= usage !== null;
+    this.setUsage('codex', usage, shared.nowMs);
   }
 
   private *scanAntigravity(shared: SharedScanInput): Generator<void, void> {
-    const detected = yield* this.antigravityIndex.scanSteps({
+    const usage = yield* this.antigravityIndex.scanSteps({
       ...shared,
       antigravityBrainDir: this.roots.antigravityBrainDir,
     });
-    this.antigravityDetected ||= detected;
+    this.antigravityDetected ||= usage !== null;
+    this.setUsage('antigravity', usage, shared.nowMs);
+  }
+
+  private setUsage(source: SourceFamily, usage: SourceUsage | null, nowMs: number): void {
+    if (usage) {
+      this.usageBySource.set(source, summarizeWeek(source, usage, nowMs));
+    } else {
+      this.usageBySource.delete(source);
+    }
   }
 
   private publish(
@@ -560,6 +580,12 @@ export class LocalSessionManager {
 
   public listSummaries(): LocalSessionSummary[] {
     return this.summaries;
+  }
+
+  /** Use of each subscription in the last seven days; only sources that were read to the end. */
+  public listUsage(): LocalSubscriptionUsage[] {
+    const order: readonly SourceFamily[] = ['claude', 'codex', 'antigravity'];
+    return order.flatMap((source) => this.usageBySource.get(source) ?? []);
   }
 
   public getSessionDetail(sessionId: string): LocalSessionDetail | undefined {

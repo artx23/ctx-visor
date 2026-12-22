@@ -7,6 +7,8 @@ export interface ProgressBarProps {
   tone?: BadgeTone;
   /** Overrides the tone, e.g. to match a chart slice. */
   color?: string;
+  /** A second value to compare with, drawn as a line across the bar. */
+  marker?: number;
   label: string;
   className?: string;
 }
@@ -25,12 +27,13 @@ export function ProgressBar({
   valueText,
   tone = 'accent',
   color,
+  marker,
   label,
   className = '',
 }: ProgressBarProps) {
   const safeMax = Number.isFinite(max) && max > 0 ? max : 100;
   const safeVal = Number.isFinite(value) ? Math.max(0, Math.min(safeMax, value)) : 0;
-  const pct = Math.max(0, Math.min(100, (safeVal / safeMax) * 100));
+  const toPct = (n: number) => Math.max(0, Math.min(100, (n / safeMax) * 100));
 
   return (
     <div
@@ -40,12 +43,18 @@ export function ProgressBar({
       aria-valuemax={Math.max(1, Math.round(safeMax))}
       aria-valuenow={Math.round(safeVal)}
       aria-valuetext={valueText}
-      className={`h-2 w-full overflow-hidden rounded-full bg-visor-hover ${className}`.trim()}
+      className={`relative h-2 w-full overflow-hidden rounded-full bg-visor-hover ${className}`.trim()}
     >
       <div
         className={`h-full rounded-full transition-[width] duration-150 ${color ? '' : FILL_CLASSES[tone]}`}
-        style={{ width: `${pct}%`, backgroundColor: color }}
+        style={{ width: `${toPct(safeVal)}%`, backgroundColor: color }}
       />
+      {marker !== undefined && (
+        <span
+          className="absolute inset-y-0 w-1.5 -translate-x-1/2 border-x-2 border-visor-surface bg-visor-fg"
+          style={{ left: `${toPct(marker)}%` }}
+        />
+      )}
     </div>
   );
 }

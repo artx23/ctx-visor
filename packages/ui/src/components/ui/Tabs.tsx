@@ -111,7 +111,7 @@ export function Tabs<T extends string = string>({
                 tabIndex={isSelected ? 0 : -1}
                 onClick={() => onTabChange(tab.id)}
                 onKeyDown={(e) => handleKeyDown(e, idx)}
-                className={`inline-flex min-h-11 flex-none cursor-pointer items-center gap-1.5 px-2 py-2 text-sm sm:gap-2 sm:px-3.5 font-medium transition-colors [&>svg]:hidden [&>svg]:size-4 [&>svg]:shrink-0 sm:[&>svg]:block focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-visor-accent ${
+                className={`inline-flex min-h-11 flex-none cursor-pointer flex-col items-center gap-1 px-2 py-2 text-sm sm:flex-row sm:gap-2 sm:px-3.5 font-medium transition-colors [&>svg]:hidden [&>svg]:size-4 [&>svg]:shrink-0 sm:[&>svg]:block focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-visor-accent ${
                   isSelected
                     ? 'text-visor-accent'
                     : 'text-visor-muted hover:text-visor-fg'

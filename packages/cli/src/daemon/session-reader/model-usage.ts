@@ -12,6 +12,8 @@ export interface ModelCall {
   model: string | null;
   /** Reasoning effort, e.g. `high`. Null when the transcript does not say. */
   effort: string | null;
+  /** Zero when the transcript does not say. */
+  atMs: number;
   tokens: LocalSessionTokenBreakdown;
   /** The part of `cacheWriteTokens` cached for an hour, which costs more than the usual minutes. */
   hourCacheWriteTokens?: number;
@@ -26,9 +28,11 @@ export interface SubagentTranscript {
   calls: Map<string, ModelCall>;
 }
 
-interface UsageRow {
+export interface UsageRow {
   model: string | null;
   effort: string | null;
+  /** Calendar day in local time, e.g. `2026-12-22`. */
+  day: string;
   callCount: number;
   tokens: LocalSessionTokenBreakdown;
   cost: LocalUsageCost | null;
@@ -84,7 +88,13 @@ export function parseEffort(raw: unknown): string | null {
   return EFFORT_LEVELS.find((level) => level === raw) ?? null;
 }
 
-/** Counts model calls by model and effort. Keeps totals only, so its size does not grow. */
+export function localDay(atMs: number): string {
+  const date = new Date(atMs);
+  const [month, day] = [date.getMonth() + 1, date.getDate()].map((n) => String(n).padStart(2, '0'));
+  return `${date.getFullYear()}-${month}-${day}`;
+}
+
+/** Counts model calls by model, effort and day. Keeps totals only, so it hardly grows. */
 export class ModelUsageTally {
   private readonly rows = new Map<string, UsageRow>();
 
@@ -98,13 +108,15 @@ export class ModelUsageTally {
 
   /** With `sign` -1, takes back a call that was added before. */
   public add(call: ModelCall, sign: 1 | -1 = 1): void {
-    const key = JSON.stringify([call.model, call.effort]);
+    const day = localDay(call.atMs);
+    const key = JSON.stringify([call.model, call.effort, day]);
     const cost = estimateCallCost(call);
     let row = this.rows.get(key);
     if (!row) {
       row = {
         model: call.model,
         effort: call.effort,
+        day,
         callCount: 0,
         tokens: emptyTokenBreakdown(),
         cost: cost && { newContextUsd: 0, cachedUsd: 0, outputUsd: 0 },
@@ -148,10 +160,20 @@ export class ModelUsageTally {
   }
 }
 
-/** One entry per model, most called first. */
 export function summarizeModelUsage(
   chat: ModelUsageTally,
   subagents: readonly ModelUsageTally[],
+): LocalModelUsage[] {
+  return summarizeRows(
+    chat.list(),
+    subagents.flatMap((tally) => tally.list()),
+  );
+}
+
+/** One entry per model, most called first. */
+export function summarizeRows(
+  chatRows: readonly UsageRow[],
+  subagentRows: readonly UsageRow[],
 ): LocalModelUsage[] {
   const byModel = new Map<string | null, LocalModelUsage>();
   const addRow = (row: UsageRow, isSubagent: boolean) => {
@@ -183,10 +205,10 @@ export function summarizeModelUsage(
       }
     }
   };
-  for (const row of chat.list()) {
+  for (const row of chatRows) {
     addRow(row, false);
   }
-  for (const row of subagents.flatMap((tally) => tally.list())) {
+  for (const row of subagentRows) {
     addRow(row, true);
   }
 

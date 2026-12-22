@@ -6,6 +6,7 @@
     "node": ">=22.5.0"
   },
   "scripts": {
+    "start": "node packages/cli/dist/bin.js ui",
     "build": "pnpm --filter @ctx-visor/ui build && pnpm --filter ctx-visor build",
     "typecheck": "pnpm -r typecheck",
     "test": "pnpm build && pnpm --filter ctx-visor test",

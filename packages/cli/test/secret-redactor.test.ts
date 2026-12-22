@@ -279,6 +279,484 @@ describe('SecretRedactor', () => {
     ]);
   });
 
+  it.each([
+    [
+      'assignment between words',
+      'run DB_PASSWORD=ExampleSecret987654 now',
+      'run DB_PASSWORD=[REDACTED:ENV_SECRET] now',
+    ],
+    [
+      'assignment after &&',
+      'cd app && DB_PASSWORD=ExampleSecret987654 npm start',
+      'cd app && DB_PASSWORD=[REDACTED:ENV_SECRET] npm start',
+    ],
+    [
+      'assignment passed to env',
+      'env DB_PASSWORD=ExampleSecret987654 npm start',
+      'env DB_PASSWORD=[REDACTED:ENV_SECRET] npm start',
+    ],
+    [
+      'separators without surrounding spaces',
+      'cd app;DB_PASSWORD=ExampleSecret1 a&&GH_TOKEN=ExampleSecret2 b||(JWT_SECRET=ExampleSecret3 c)',
+      'cd app;DB_PASSWORD=[REDACTED:ENV_SECRET] a&&GH_TOKEN=[REDACTED:ENV_SECRET] b||(JWT_SECRET=[REDACTED:ENV_SECRET] c)',
+    ],
+    [
+      'separator directly after the value',
+      '(cd app; export DB_PASSWORD=ExampleSecret1; npm start)',
+      '(cd app; export DB_PASSWORD=[REDACTED:ENV_SECRET]; npm start)',
+    ],
+    [
+      'second assignment after a quoted line-start one',
+      'export DB_PASSWORD="Example Secret 1" && API_KEY=ExampleSecret2 npm start',
+      'export DB_PASSWORD="[REDACTED:ENV_SECRET]" && API_KEY=[REDACTED:ENV_SECRET] npm start',
+    ],
+    [
+      'quoted values containing spaces and escaped quotes',
+      `env DB_PASSWORD="correct \\"horse\\" battery" API_KEY='staple # two' npm start`,
+      `env DB_PASSWORD="[REDACTED:ENV_SECRET]" API_KEY='[REDACTED:ENV_SECRET]' npm start`,
+    ],
+    [
+      'value glued together from quoted and escaped parts',
+      `env DB_PASSWORD=correct" horse "battery\\ staple API_KEY='it'"'"'s mine' npm start`,
+      'env DB_PASSWORD=[REDACTED:ENV_SECRET] API_KEY=[REDACTED:ENV_SECRET] npm start',
+    ],
+    [
+      'unterminated quote in a truncated command',
+      'env DB_PASSWORD="correct horse batt',
+      'env DB_PASSWORD="[REDACTED:ENV_SECRET]',
+    ],
+    [
+      'command nested in bash -c quotes',
+      `bash -c 'DB_PASSWORD="correct horse" npm start' && sh -c "npm run x API_KEY=ExampleSecret2"`,
+      `bash -c 'DB_PASSWORD="[REDACTED:ENV_SECRET]" npm start' && sh -c "npm run x API_KEY=[REDACTED:ENV_SECRET]"`,
+    ],
+    [
+      'apostrophe in surrounding prose',
+      `don't run DB_PASSWORD='correct horse' here`,
+      `don't run DB_PASSWORD='[REDACTED:ENV_SECRET]' here`,
+    ],
+    [
+      'JSON fragment inside a log line',
+      'INFO {"cmd":"run DB_PASSWORD=ExampleSecret1","cwd":"/srv/my app"}',
+      'INFO {"cmd":"run DB_PASSWORD=[REDACTED:ENV_SECRET]","cwd":"/srv/my app"}',
+    ],
+    [
+      'literal escaped newline and tab',
+      'a\\nenv\\tDB_PASSWORD=ExampleSecret1\\nPORT=4820',
+      'a\\nenv\\tDB_PASSWORD=[REDACTED:ENV_SECRET]\\nPORT=4820',
+    ],
+    [
+      'compose list entry and Markdown code span',
+      '  - DB_PASSWORD=ExampleSecret1\nSet `API_KEY=ExampleSecret2` first.',
+      '  - DB_PASSWORD=[REDACTED:ENV_SECRET]\nSet `API_KEY=[REDACTED:ENV_SECRET]` first.',
+    ],
+    [
+      'lowercase key in a log line',
+      'login ok user=bob token=abcdef123456, ip=10.0.0.1',
+      'login ok user=bob token=[REDACTED:ENV_SECRET], ip=10.0.0.1',
+    ],
+    [
+      'assignment passed through a flag',
+      'kubectl create secret generic db --from-literal=password=ExampleSecret1 -n prod',
+      'kubectl create secret generic db --from-literal=password=[REDACTED:ENV_SECRET] -n prod',
+    ],
+  ])('redacts mid-line assignments: %s', (_label, input, expected) => {
+    const res = redactor.redactString(input);
+    expect(res.value).toBe(expected);
+    expect(res.totalRedactions).toBeGreaterThan(0);
+    // Payloads are redacted again before persistence, so a second pass must be a no-op.
+    expect(redactor.redactString(expected)).toEqual({ value: expected, hits: [], totalRedactions: 0 });
+  });
+
+  it('redacts mid-line assignments inside structured MCP payloads', () => {
+    const res = redactor.redactValue({
+      params: { arguments: { command: 'cd app && DB_PASSWORD=ExampleSecret987654 npm start' } },
+    });
+    expect(res.value.params.arguments.command).toBe(
+      'cd app && DB_PASSWORD=[REDACTED:ENV_SECRET] npm start',
+    );
+    expect(res.hits).toEqual([
+      { ruleId: 'env_secret', placeholder: '[REDACTED:ENV_SECRET]', count: 1 },
+    ]);
+  });
+
+  it.each([
+    [
+      'split and inline flags',
+      'mysql -u root --password hunter2 --api-key=abc -h db',
+      'mysql -u root --password [REDACTED:ENV_SECRET] --api-key=[REDACTED:ENV_SECRET] -h db',
+    ],
+    [
+      'flag at the start of the string',
+      '--password hunter2 --client-secret="correct horse" run',
+      '--password [REDACTED:ENV_SECRET] --client-secret="[REDACTED:ENV_SECRET]" run',
+    ],
+    [
+      'quoted split value',
+      `login --password 'correct horse' && deploy --token "swordfish"`,
+      `login --password '[REDACTED:ENV_SECRET]' && deploy --token "[REDACTED:ENV_SECRET]"`,
+    ],
+  ])('redacts secret flags in string commands: %s', (_label, input, expected) => {
+    expect(redactor.redactString(input).value).toBe(expected);
+    expect(redactor.redactString(expected)).toEqual({ value: expected, hits: [], totalRedactions: 0 });
+  });
+
+  it.each([
+    ['prose about a flag', 'Use the --password option or the --token flag, then retry.'],
+    ['help output', '  --password string   Account password\n  --token <your token>  --api-key KEY\n  --passphrase    Encrypt it'],
+    ['short and long flag declared in code', `p.add_argument("-p", "--password", "Account password to use")`],
+    ['adjacent templates', 'login --password="{{user}}{{suffix}}" --token={{ .Values.token }}'],
+    ['tuple assignment', `user, password = "wile", "coyote"`],
+    ['usage synopsis', 'usage: tool [--password PASSWORD] [--api-key=API_KEY] [--token=<token>]'],
+    ['flag declared in code', `.option('--token [value]', 'x').option("--password ", 'y')`],
+    ['valueless flags', 'docker login --password-stdin ghcr.io && gh auth login --with-token t0k.txt'],
+    ['pass used as a verb', 'wasm-opt --asyncify --pass-arg=asyncify-imports@env.sync --pass-through x1'],
+    ['flag followed by a flag', 'psql --no-password --token --verbose'],
+    ['flag fed from a variable', 'mysql --password "$DB_PASSWORD" --token $TOKEN --api-key=$(cat key)'],
+  ])('leaves secret flags without a literal value alone: %s', (_label, input) => {
+    expect(redactor.redactString(input)).toEqual({ value: input, hits: [], totalRedactions: 0 });
+  });
+
+  it.each([
+    [
+      'URL query strings',
+      'GET https://api.example.com/v1?page=2&session_token=abc&sort=asc&amp;pass=abcdefgh&limit=10 ok',
+    ],
+    [
+      'code calls and expressions',
+      [
+        'const token = getToken()',
+        'const token=getToken(); let secret=user.name',
+        'if (token==null || password===expected) x(token=>token.id)',
+        'connect(host=h, password=password, token=self.token, api_key=settings.OPENAI_API_KEY)',
+        'connect(host, password=os.environ["DB_PASSWORD"], token=None, secret=data["secret"])',
+        '<Login user="bob" token={token} secret={getSecret(a, b)} />',
+        'def read(self, name, pwd=None): subprocess.run(cmd, pass_fds=(rfd,), extra_tokens=False)',
+        '<a href="next.html" accesskey="n">Next</a>',
+        'cursor.execute("SELECT id FROM t WHERE x=1 AND token=%(token)s AND password=:password")',
+        'creds = " --username=%s --password=%s" % (user, pw)',
+      ].join('\n'),
+    ],
+    [
+      'string literals ending in an assignment',
+      [
+        `log("user token=" + token + " expires " + exp);`,
+        `print(f'user token=' + token + ' ok')`,
+        'console.log(`user token=${token} password=`, "x y")',
+        `body = "password=" + quote(password) + "&user="`,
+        'raise ValueError(f"bad token={token} for {user}")',
+      ].join('\n'),
+    ],
+    [
+      'base64 with = padding',
+      `data: ${Buffer.from('password token secret').toString('base64')}= dG9rZW4= cGFzcw== token= x`,
+    ],
+    [
+      'already masked values',
+      'env DB_PASSWORD=[REDACTED:ENV_SECRET];npm start TOKEN="[REDACTED:JWT]" (API_KEY=[REDACTED:AWS_KEY]) --token [REDACTED:JWT], x',
+    ],
+    [
+      'variables, placeholders and booleans',
+      'env DB_PASSWORD=$DB_PASSWORD API_KEY="${API_KEY}" TOKEN=$(cat t) SECRET=`cat s` PASSWORD=<your password> DB_PASS=changeme AUTH_TOKEN=true SECRET_KEY="{{ secret_key }}" run',
+    ],
+    ['non-secret keys and counters', 'run MAX_TOKENS=4096 TOKEN_FILE=/run/token TOTAL=12 PASS=11 FAIL=1 tokens=512'],
+    ['indented lowercase line-start assignment', 'Client(\n    api_key=settings_value,\n)'],
+  ])('does not treat as mid-line secrets: %s', (_label, input) => {
+    expect(redactor.redactString(input)).toEqual({ value: input, hits: [], totalRedactions: 0 });
+  });
+
+  it('redacts values that follow a secret flag in structured argument arrays', () => {
+    const res = redactor.redactValue({
+      command: 'mysql',
+      args: ['--password', 'hunter2', '--api-key', 987654, '--spring.datasource.password', 'swordfish'],
+      safe: ['--password', '--token', '$TOKEN', '--password-stdin', 'ghcr.io', '--host', 'db', '--pass-arg', 'x'],
+      nested: JSON.stringify({ args: ['--token', 'correct horse'] }),
+    });
+    const masked = '[REDACTED:ENV_SECRET]';
+    expect(res.value).toEqual({
+      command: 'mysql',
+      args: ['--password', masked, '--api-key', masked, '--spring.datasource.password', masked],
+      safe: ['--password', '--token', '$TOKEN', '--password-stdin', 'ghcr.io', '--host', 'db', '--pass-arg', 'x'],
+      nested: JSON.stringify({ args: ['--token', masked] }),
+    });
+    expect(res.totalRedactions).toBe(4);
+    expect(redactor.redactValue(res.value).totalRedactions).toBe(0);
+    expect(redactor.redactCommandArgs(['--spring.datasource.password', 'swordfish'])).toEqual([
+      '--spring.datasource.password',
+      masked,
+    ]);
+  });
+
+  it.each([
+    [
+      'argument array in Codex TOML',
+      'command = "npx"\nargs = ["-y", "srv", "--api-key", "abc123", "--port", "80"]',
+      'command = "npx"\nargs = ["-y", "srv", "--api-key", "[REDACTED:ENV_SECRET]", "--port", "80"]',
+    ],
+    [
+      'pretty-printed argument array with comments',
+      `{ // local\n  'args': [\n    '--password',\n    'correct horse'\n  ]\n}`,
+      `{ // local\n  'args': [\n    '--password',\n    '[REDACTED:ENV_SECRET]'\n  ]\n}`,
+    ],
+    [
+      'escaped argument array inside a log line',
+      String.raw`INFO {\"args\":[\"--token\",\"abc123\"],\"id\":1}`,
+      String.raw`INFO {\"args\":[\"--token\",\"[REDACTED:ENV_SECRET]\"],\"id\":1}`,
+    ],
+    [
+      'added and removed lines of a diff',
+      '@@ -1,3 +1,4 @@\n-DB_PASSWORD=Example Secret1\n+DB_PASSWORD=Example Secret2\n+  password: ExampleSecret3\n+export API_KEY="x y',
+      '@@ -1,3 +1,4 @@\n-DB_PASSWORD=[REDACTED:ENV_SECRET]\n+DB_PASSWORD=[REDACTED:ENV_SECRET]\n+  password: [REDACTED:ENV_SECRET]\n+export API_KEY="[REDACTED:ENV_SECRET]',
+    ],
+    [
+      'shell xtrace output',
+      '+ DB_PASSWORD=ExampleSecret1\n+ token=abcdef123456\n+ npm start',
+      '+ DB_PASSWORD=[REDACTED:ENV_SECRET]\n+ token=[REDACTED:ENV_SECRET]\n+ npm start',
+    ],
+    [
+      'line-start assignment before a quoted command',
+      'DB_PASSWORD=ExampleSecret1 bash -c "npm start"',
+      'DB_PASSWORD=[REDACTED:ENV_SECRET] bash -c "npm start"',
+    ],
+    [
+      'logfmt line',
+      'token=abcdef123456 msg="login ok"',
+      'token=[REDACTED:ENV_SECRET] msg="login ok"',
+    ],
+    [
+      'log line with a remark after the value',
+      'password=ExampleSecret1 (expired)',
+      'password=[REDACTED:ENV_SECRET] (expired)',
+    ],
+    [
+      'unclosed quotes at line start',
+      `DB_PASSWORD="correct horse\nAPI_KEY = 'correct horse\npassword: "correct horse\nPORT=1`,
+      `DB_PASSWORD="[REDACTED:ENV_SECRET]\nAPI_KEY = '[REDACTED:ENV_SECRET]\npassword: "[REDACTED:ENV_SECRET]\nPORT=1`,
+    ],
+    [
+      'quotes in the middle of a line-start value',
+      `DB_PASSWORD=abc"d e"f\nAPI_KEY = ab"cd # note\npassword: pa"ss word\nsecret: 'it''s mine'\nDB_PASS='it'"'"'s mine'`,
+      'DB_PASSWORD=[REDACTED:ENV_SECRET]\nAPI_KEY = [REDACTED:ENV_SECRET] # note\npassword: [REDACTED:ENV_SECRET]\nsecret: [REDACTED:ENV_SECRET]\nDB_PASS=[REDACTED:ENV_SECRET]',
+    ],
+    [
+      'env file embedded in JSON lines',
+      '{"text":"A=1\\nDB_PASSWORD=ExampleSecret1","id":5}\n{"text":"DB_PASSWORD=\\"a\\\\nb\\"","id":6}',
+      '{"text":"A=1\\nDB_PASSWORD=[REDACTED:ENV_SECRET]","id":5}\n{"text":"DB_PASSWORD=\\"[REDACTED:ENV_SECRET]\\"","id":6}',
+    ],
+    [
+      'dotted keys on a command line',
+      'java -Dspring.datasource.password=hunter2 -Dpassword=abc -jar a.jar --db.password hunter2 --api.key=abc',
+      'java -Dspring.datasource.password=[REDACTED:ENV_SECRET] -Dpassword=[REDACTED:ENV_SECRET] -jar a.jar --db.password [REDACTED:ENV_SECRET] --api.key=[REDACTED:ENV_SECRET]',
+    ],
+    [
+      'dotted keys in properties and YAML files',
+      'spring.datasource.password=hunter22\nspring.mail.password = hunter22 x\nspring.redis.password: hunter22\nhelm.x --set auth.password=hunter22',
+      'spring.datasource.password=[REDACTED:ENV_SECRET]\nspring.mail.password = [REDACTED:ENV_SECRET]\nspring.redis.password: [REDACTED:ENV_SECRET]\nhelm.x --set auth.password=[REDACTED:ENV_SECRET]',
+    ],
+    [
+      'dotted keys in JSON with comments',
+      '{ // user settings\n  "ext.apiKey": "abc123",\n  "ext.maxTokens": 5\n}',
+      '{ // user settings\n  "ext.apiKey": "[REDACTED:ENV_SECRET]",\n  "ext.maxTokens": 5\n}',
+    ],
+  ])('redacts secrets in config, diff and argument formats: %s', (_label, input, expected) => {
+    expect(redactor.redactString(input).value).toBe(expected);
+    expect(redactor.redactString(expected)).toEqual({ value: expected, hits: [], totalRedactions: 0 });
+  });
+
+  it.each([
+    [
+      'flags declared in code',
+      `parser.add_argument("--token", "-t", help="x")\n@click.option("--api-key", "api_key")\nx.option('--password', 'Your password')`,
+    ],
+    [
+      'quoted expressions at line start',
+      [
+        'SECRET_KEY = os.environ["SECRET_KEY"]',
+        'API_KEY = env("API_KEY")',
+        'TOKENS = ["a", "b"]',
+        'TOKEN = f"{prefix}-x"',
+        'access_key = u""',
+        'password = ENV["#{scheme}_pass"] || ENV["PASS"]',
+        'TOKEN_PRESENT = ENV.key?("API_TOKEN")',
+        'SECRET = args.secret or "none"',
+        '    token=token_prefix + "abc",',
+        '  password: z.string("required"),',
+        '  token: user?.token ?? "",',
+        `password: can't be blank`,
+      ].join('\n'),
+    ],
+    [
+      'attribute assignments',
+      [
+        'this.token=newToken;self.password=password',
+        'self.token = token',
+        'user.password = await hash("x")',
+        'config.auth.token = null;',
+        'exports.O200K_TOKEN_SPLIT_REGEX = O200K_TOKEN_SPLIT_REGEX;',
+        'http.proxy_pass = @proxy_pass',
+        'openai.max_tokens=4096',
+      ].join('\n'),
+    ],
+    [
+      'diff of source code',
+      '+        password=db_password,\n+    api_key=settings_value,\n+  const token = getToken();\n+++ b/token.ts\n--- a/token.ts',
+    ],
+  ])('leaves code that resembles config secrets alone: %s', (_label, input) => {
+    expect(redactor.redactString(input)).toEqual({ value: input, hits: [], totalRedactions: 0 });
+  });
+
+  it('keeps commands after a masked value visible for approval prompts', () => {
+    const masked = '[REDACTED:ENV_SECRET]';
+    for (const [input, expected] of [
+      ['login --password=abc123;logout', `login --password=${masked};logout`],
+      ['login --password=abc123&&rm -rf x', `login --password=${masked}&&rm -rf x`],
+      ['run DB_PASSWORD=abc123|sh', `run DB_PASSWORD=${masked}|sh`],
+      ['login --token abc123>/etc/hosts', `login --token ${masked}>/etc/hosts`],
+      ['login --password="abc";logout', `login --password="${masked}";logout`],
+      ['login --password=abc$(rm -rf x)', `login --password=${masked}$(rm -rf x)`],
+      ['login --password="abc$(rm -rf x)" now', `login --password="${masked}$(rm -rf x)" now`],
+      ['login --password=abc`rm -rf x`', `login --password=${masked}\`rm -rf x\``],
+      [`login --password='abc$(x) \`y\`' now`, `login --password='${masked}' now`],
+      ['login --password=abc\\;def now', `login --password=${masked} now`],
+      ['docker run -e API_KEY=abc123;whoami', `docker run -e API_KEY=${masked};whoami`],
+      ['docker run -e API_KEY="abc$(whoami)" img', `docker run -e API_KEY="${masked}$(whoami)" img`],
+      ['run(["sh", "-c", "API_KEY=abc123 && rm -rf /"])', `run(["sh", "-c", "API_KEY=${masked} && rm -rf /"])`],
+      ['curl --password=a\\"b && rm -rf / \\"x', `curl --password=${masked} && rm -rf / \\"x`],
+      ['curl --password=\\"b && rm -rf / \\"x', `curl --password=\\"${masked} && rm -rf / \\"x`],
+    ] as const) {
+      expect(redactor.redactString(input).value).toBe(expected);
+      expect(redactor.redactString(expected).value).toBe(expected);
+    }
+  });
+
+  it('masks a value to its real end', () => {
+    const masked = '[REDACTED:ENV_SECRET]';
+    for (const [input, expected] of [
+      ['login --password="first"/second123 x', `login --password=${masked} x`],
+      [`login --password 'correct'\\ horse x`, `login --password ${masked} x`],
+      ['spring.mail.password=hunter22 secondHalf', `spring.mail.password=${masked}`],
+      ['-DB_PASSWORD = hunter2\n+DB_PASSWORD = newvalue', `-DB_PASSWORD = ${masked}\n+DB_PASSWORD = ${masked}`],
+      ['args = ["-y", "--password=correct horse", "DB_PASS=a b"]', `args = ["-y", "--password=${masked}", "DB_PASS=${masked}"]`],
+      ['docker run -e "DB_PASSWORD=correct horse" img', `docker run -e "DB_PASSWORD=${masked}" img`],
+      ['perl -e "DB_PASSWORD=x y; run()"', `perl -e "DB_PASSWORD=${masked}; run()"`],
+      ['login --token abc123\\\n  --user bob', `login --token ${masked}\\\n  --user bob`],
+      [
+        `env = { DB_PASSWORD = "correct horse", "API_KEY"='abc123', PORT = "80" }`,
+        `env = { DB_PASSWORD = "${masked}", "API_KEY"='${masked}', PORT = "80" }`,
+      ],
+      ['bash -c "docker run -e API_KEY=\\"abc 123\\""', `bash -c "docker run -e API_KEY=\\"${masked}\\""`],
+      ['docker run -e API_KEY="abc\\" def" img', `docker run -e API_KEY="${masked}" img`],
+      ['docker run --env db_password=swordfish img', `docker run --env db_password=${masked} img`],
+      [`grep "'" f && curl --password="my'secret"`, `grep "'" f && curl --password="${masked}"`],
+      [`grep '"' f && curl --password="+s3cr3t"`, `grep '"' f && curl --password="${masked}"`],
+      ['echo "a\\"b" && curl --password="my\\"secret"', `echo "a\\"b" && curl --password="${masked}"`],
+      ['log: {"msg": "ok\\npassword: swordfish"}', `log: {"msg": "ok\\npassword: ${masked}"}`],
+      ['log: {"msg": "ok\\nAPI_SECRET = s3cr3t"}', `log: {"msg": "ok\\nAPI_SECRET = ${masked}"}`],
+      ['deploy --secret=AKIAIOSFODNN7EXAMPLE,wJalrXUtnFEMI/K7', `deploy --secret=${masked}`],
+      ['login --password="{{a}}s3cr3t{{b}}" now', `login --password="${masked}" now`],
+      ['login --password={{a}}s3cr3t{{b}} now', `login --password=${masked} now`],
+      ['mysql --password swordfish --host db', `mysql --password ${masked} --host db`],
+      ['login --passphrase correct-horse-battery', `login --passphrase ${masked}`],
+    ] as const) {
+      expect(redactor.redactString(input).value).toBe(expected);
+      expect(redactor.redactString(expected).value).toBe(expected);
+    }
+    expect(redactor.redactValue({ args: ['--password=correct horse', '--port=80 90'] }).value).toEqual({
+      args: [`--password=${masked}`, '--port=80 90'],
+    });
+  });
+
+  it('redacts whole process arguments and keeps what follows valueless flags', () => {
+    const masked = '[REDACTED:ENV_SECRET]';
+    for (const [args, expected] of [
+      [['--password', 'secret123?token=abc'], ['--password', masked]],
+      [['--password=secret123?token=abc'], [`--password=${masked}`]],
+      [['-e', 'DB_PASSWORD=real:AKIAIOSFODNN7EXAMPLE'], ['-e', `DB_PASSWORD=${masked}`]],
+      [['--api-key', 'AKIAIOSFODNN7EXAMPLE'], ['--api-key', '[REDACTED:AWS_KEY]']],
+      [['java', '-Dpassword=correct horse'], ['java', `-Dpassword=${masked}`]],
+      [['--password', '$ecret'], ['--password', masked]],
+      [['--secret_key.prod', 'hunter2'], ['--secret_key.prod', masked]],
+      [['sudo', '--ask-pass', 'rm', '-rf'], ['sudo', '--ask-pass', 'rm', '-rf']],
+      [['login', '--password-stdin', 'ghcr.io'], ['login', '--password-stdin', 'ghcr.io']],
+      [['tool', '--pass-through', 'README.md'], ['tool', '--pass-through', 'README.md']],
+    ] as const) {
+      expect(redactor.redactCommandArgs([...args])).toEqual(expected);
+    }
+  });
+
+  it('classifies dotted field names without losing secrets or masking token counters', () => {
+    const counters = { 'llm.input.tokens': 5, 'model.max.tokens': 6, 'openai.max_tokens': 7, 'usage.tokens': 8 };
+    expect(redactor.redactValue(counters).value).toEqual(counters);
+    const secrets = { 'secret_key.prod': 'hunter2', 'secret_id.v2': 'hunter2', 'auth.tokens': 'hunter2' };
+    expect(Object.values(redactor.redactValue(secrets).value)).toEqual(
+      Array(3).fill('[REDACTED:ENV_SECRET]'),
+    );
+  });
+
+  it('keeps redaction of line-start assignments unchanged', () => {
+    for (const [input, expected] of [
+      ['DB_PASSWORD=ExampleSecret1 npm start', 'DB_PASSWORD=[REDACTED:ENV_SECRET]'],
+      ['  export DB_PASSWORD = ExampleSecret1 # note', '  export DB_PASSWORD = [REDACTED:ENV_SECRET] # note'],
+      ['A=1\\n  DB_PASSWORD=x y\\nB=2', 'A=1\\n  DB_PASSWORD=[REDACTED:ENV_SECRET]\\nB=2'],
+      ['DB_PASSWORD=$OTHER', 'DB_PASSWORD=[REDACTED:ENV_SECRET]'],
+      ['password=hunter22 and more', 'password=[REDACTED:ENV_SECRET]'],
+      ['export token=getToken()', 'export token=getToken()'],
+    ] as const) {
+      expect(redactor.redactString(input).value).toBe(expected);
+    }
+  });
+
+  it('scans multi-megabyte input for mid-line assignments in linear time', () => {
+    const fill = (unit: string, bytes = 2 * 1024 * 1024): string =>
+      unit.repeat(Math.ceil(bytes / unit.length));
+    const inputs: Record<string, string> = {
+      prose: fill('the quick brown fox jumps over it; '),
+      identifiers: fill(`${'a'.repeat(200)} `),
+      equals: fill('='),
+      base64: `x ${fill('QUJDREVGR0hJSktMTU5PUA==')}`,
+      nestedSubstitution: `x ${fill('(TOKEN=$(token=f')}`,
+      nestedCalls: `x ${fill('(token=(')}f(`,
+      placeholders: `x ${fill('(token=<')}>`,
+      openQuotes: `x ${fill(`token=a"b'c `)}`,
+      escapedQuotes: `x ${fill('TOKEN="\\"')}`,
+      closers: `x TOKEN=a${fill(')')}`,
+      flags: fill('--token - '),
+      dashes: fill('-'),
+      flagSpaces: `--token${fill(' ')}x`,
+      variables: fill('run TOKEN=$TOKEN '),
+      lineStartQuotes: fill('TOKEN = a"\n'),
+      lineStartEscapedNewlines: fill('TOKEN = a"\\n'),
+      lineStartSpaces: `TOKEN${fill(' ')}x`,
+      leadingSpaces: `${fill(' ')}TOKEN = "x`,
+      diffLines: fill('+token: "\n'),
+      flagPairs: fill('"--token", "-", '),
+      flagPairSpaces: `["--token"${fill(' ')}x`,
+      openFlagPairs: fill(`["--token", '`),
+      dottedKeys: `x ${fill('token.')}=x`,
+      operators: `x ${fill('--token=a;')}`,
+      substitutions: `x TOKEN="a${fill('$(')}`,
+      quotedArguments: fill('["--token=a", '),
+      openQuotedArguments: `[${fill('"--token=')}`,
+      removedLines: `-${fill(' ')}TOKEN`,
+      inlineTables: fill('{TOKEN = "'),
+      inlineTableSpaces: `{${fill(' ')}TOKEN${fill(' ')}`,
+      quotedEnvFlags: fill('-e "TOKEN=a '),
+      nestedQuotes: `x ${fill(`"'\\\\" TOKEN=`)}`,
+      templates: `x TOKEN="${fill('{{a}}')}`,
+      escapedLines: `"${fill('\\\\nTOKEN = a')}`,
+    };
+    for (const [label, input] of Object.entries(inputs)) {
+      const t0 = performance.now();
+      redactor.redactString(input);
+      expect(performance.now() - t0, label).toBeLessThan(1_500);
+    }
+
+    const t0 = performance.now();
+    const many = redactor.redactString(fill('run DB_PASSWORD=ExampleSecret1 now '));
+    expect(performance.now() - t0).toBeLessThan(1_500);
+    expect(many.value).not.toContain('ExampleSecret1');
+  }, 60_000);
+
   it('processes pathological whitespace, repeated PEM headers, and repeated Cookie strings in linear time', () => {
     const t0 = performance.now();
     const wsOut = redactor.redactString(`ab=x${' '.repeat(200_000)}y\nDB_PASSWORD=secretVal${' '.repeat(80_000)}# tail`);

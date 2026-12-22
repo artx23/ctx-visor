@@ -1,5 +1,14 @@
 import type { CustomRedactionPattern, RedactionHit } from '../shared/protocol.js';
 import { compileSafeUserRegex, DEFAULT_MAX_REGEX_LENGTH } from './regex-safety.js';
+import {
+  extendValueToLineEnd,
+  OpenQuoteTracker,
+  readQuotedArgumentValue,
+  readShellValue,
+  type QuoteToken,
+  type ShellValue,
+  type ValueSyntax,
+} from './shell-word-scanner.js';
 
 export interface RedactionResult<T> {
   value: T;
@@ -114,16 +123,81 @@ const COOKIE_PAIR_REGEX =
 const URL_QUERY_SECRET_REGEX =
   /([?&](?:api_key|apikey|access_token|auth_token|client_secret|password|passwd|pwd|secret|token|private_key)=)([^\s"'`<>&#\\]+)/gi;
 
-const CLI_ENV_FLAG_REGEX =
-  /((?:^|[\s])(?:-e|--env)[ \t]+([A-Za-z_][A-Za-z0-9_]{1,127})=)(?:"([^"\r\n]*)"|'([^'\r\n]*)'|([^\s"'\r\n]+))/g;
-
-const CLI_INLINE_OPT_REGEX = /^(-{1,2}([A-Za-z][A-Za-z0-9_-]{1,127}))=(.*)$/s;
-const CLI_SPLIT_OPT_REGEX = /^--([A-Za-z][A-Za-z0-9_-]{2,127})$/;
+const CLI_INLINE_OPT_REGEX = /^(-{1,2}([A-Za-z][A-Za-z0-9_.-]{1,127}))=(.*)$/s;
+const CLI_SPLIT_OPT_REGEX = /^--([A-Za-z][A-Za-z0-9_.-]{2,127})$/;
 const ENV_KV_ARG_REGEX = /^([A-Za-z_][A-Za-z0-9_]{1,127})=(.*)$/s;
 
 const LINE_DELIMITER_SPLIT_REGEX = /(\r?\n|\\r\\n|\\n)/;
 const ENV_PREFIX_REGEX = /^([ \t]*(?:export[ \t]+)?([A-Za-z_][A-Za-z0-9_]{1,127})[ \t]*=[ \t]*)/;
 const YAML_PREFIX_REGEX = /^([ \t]*(?:-[ \t]+)?([A-Za-z_][A-Za-z0-9_-]{1,127})[ \t]*:[ \t]+)/;
+
+// Added or removed line of a diff. A removed line needs an unambiguous key, since `-name=` is also a flag.
+const DIFF_MARKER_REGEX =
+  /^(?:\+{1,2}|-(?=[ \t]*(?:export[ \t]+)?(?:[A-Z][A-Z0-9_]*=|[A-Za-z_][A-Za-z0-9_]*[ \t]+=)|[A-Za-z_][A-Za-z0-9_-]*:[ \t]))/;
+
+// `KEY=`, `--flag=` or `--flag ` at the start of a shell word: after whitespace, a shell separator
+// (a single `&` is a URL parameter, `&amp;` an HTML entity), an opening quote, a literal
+// \n/\r/\t escape, a diff marker, or another flag as in `--env=KEY=`.
+const INLINE_ASSIGNMENT_REGEX =
+  /(?<=^|[\s|("'`]|&&|(?<!&[A-Za-z0-9#]{2,8});|\\[nrt]|(?:^|\n|\\n)\+{1,2}|(?:^|\s)--[A-Za-z][A-Za-z0-9-]{0,63}=)(?:(-{0,2})([A-Za-z_][A-Za-z0-9_.-]{1,127})=|--([A-Za-z][A-Za-z0-9_.-]{2,127})[ \t]+)/g;
+
+// `key = value` or `key: value` at the start of a line.
+const LINE_ASSIGNMENT_REGEX =
+  /(?:^|\n|\\n)(?:\+{1,2}|-)?[ \t]*(?:-[ \t]+)?(?:export[ \t]+)?([A-Za-z_][A-Za-z0-9_.-]{1,127})([ \t]*=[ \t]*|[ \t]*:[ \t]+)/g;
+
+// `{ KEY = "value", "KEY" = "value" }`: a TOML inline table, such as `env` in a Codex config.
+// A comma counts only after a finished value, unlike in `user, password = "a", "b"`.
+const INLINE_TABLE_REGEX =
+  /(?:\{|(?<=["'\]}\d]|true|false),)[ \t]*["']?([A-Za-z_][A-Za-z0-9_.-]{1,127})["']?[ \t]*=[ \t]*(?=["'])/g;
+
+// `"--flag", ` before another quoted string: an argument array in TOML, JSON fragments or code.
+const QUOTED_FLAG_REGEX =
+  /(\\?["'])--([A-Za-z][A-Za-z0-9_.-]{2,127})\1(?:\s*,\s*|[ \t]+)(?=\\?["'])/g;
+
+const SHORT_FLAG_DECLARATION_REGEX = /\(\s*["']-[A-Za-z0-9]["']\s*,$/;
+
+// No literal value to mask: empty, `==`, `=>`, command substitution, `${VAR}`, template, `<placeholder>`,
+// or already masked. Text glued to a template or to a mask is a literal value.
+const INLINE_NO_VALUE_REGEX =
+  /$|[\s=>`]|\$[({]|\{\{(?![^\s{}]{1,64}\}\}[A-Za-z0-9])|(?:<[A-Za-z][^<>\r\n]{0,64}>|(?:(?:[Bb]earer|[Bb]asic|[Tt]oken|[Aa]pi[Kk]ey)[ \t]+)?\[REDACTED:[A-Z0-9_]{1,64}\])(?=[,.]?(?:$|[\s;&|)\]}"'`\\]))/y;
+
+const SHELL_VARIABLE_REGEX = /^\$(?:[A-Za-z_][A-Za-z0-9_]*|\d)$/;
+const TEMPLATE_VARIABLE_REGEX =
+  /^(?:(?:\{\{(?:(?!\}\})[^])*\}\}[-_.:/@]?)+|\{[A-Za-z_][A-Za-z0-9_.]*\}|%\([A-Za-z_][A-Za-z0-9_]*\)s?|%[A-Za-z_][A-Za-z0-9_]*%|%[sdqrv])$/;
+
+// `PASS=11` and `tokens=512` are test and usage counters.
+const COUNTER_KEY_REGEX = /^(?:pass|tokens)$/i;
+const COUNTER_VALUE_REGEX = /^[\d.,/%]+$/;
+// "Pass" as a verb: `--pass-arg=x`, `--pass-through`.
+const PASS_VERB_FLAG_REGEX = /^pass[-_](?!phrase|word|code|key)/i;
+
+const METAVARIABLE_REGEX = /^[A-Z][A-Z0-9_]*$/;
+const VALUELESS_FLAG_REGEX = /^(?:no|with|without|skip|show|hide|ask|prompt)[-_]|[-_](?:stdin|prompt|fd)$/i;
+const FLAG_NON_VALUE_START_REGEX = /[-<>|&;()[\]{}#]/;
+const PROSE_WORD_REGEX =
+  /^(?:[^A-Za-z0-9]{1,2}|(?:[A-Z]?[a-z]+|[A-Z]+)(?:['’/-](?:[A-Z]?[a-z]+|[A-Z]+))*[.:?!]?)$/;
+// What follows `--flag ` in documentation and help output rather than in a command.
+const FLAG_DOC_WORD_REGEX =
+  /^(?:[^A-Za-z0-9]{1,2}|(?:string|int|bool|file|path|text|value|name|key|token|secret|password|passphrase)(?:s|Array|Slice)?|options?|flags?|arguments?|parameters?|switch|settings?|and|or|is|are|was|to|for|if|when|in|instead|must|should|can|will|may|requires?|required|from|with|as|on|not|then|but|which|that|has|does|takes|used|unless|before|after|via|by|at|only|without|because|so|since|while)$/i;
+const FLAG_DOC_LEAD_REGEX = /(?:^|[^A-Za-z-])(?:the|a|an|and|or|both|either|missing|this|that)\s+["'`]?$/i;
+
+// `-e KEY=value` always sets a variable, whatever the key looks like.
+const ENV_FLAG_BEFORE_KEY_REGEX = /(?:^|\s)(?:-e|--env)[ \t]+(?:\\?["'])?$/;
+const CODE_DECLARATION_REGEX = /\b(?:const|let|var)\s+$/;
+const INLINE_CODE_VALUE_REGEX =
+  /^[{(]|^(?:await|new|return|function|import|require|process\.env|os\.getenv|os\.environ)(?![A-Za-z0-9_-])|^[A-Za-z_$][A-Za-z0-9_$.]*\[["'A-Za-z0-9_-]+\]|[A-Za-z0-9_.$]\(|=>/;
+const CODE_REFERENCE_REGEX = /^[A-Za-z_$]+(?:\.[A-Za-z_$]+)*$/;
+const SHORT_NUMBER_REGEX = /^\d{1,3}$/;
+const CODE_RECEIVER_REGEX = /^(?:this|self)\./;
+// Right-hand sides after `key = `: a list, a format string, `ENV["X"]`, or a Ruby `key?("x")` call.
+const LINE_CODE_VALUE_REGEX =
+  /^\[|^[bru]{0,2}f[bru]{0,2}["']|^[A-Za-z_$][A-Za-z0-9_$.]*\[["']|[A-Za-z0-9_][?!]\(/i;
+const EMPTY_PREFIXED_STRING_REGEX = /^[bru]{1,2}(?:""|'')$/i;
+const IDENTIFIER_PATH_REGEX = /^[@$]?[A-Za-z_$][A-Za-z0-9_$]*(?:\.[A-Za-z_$][A-Za-z0-9_$]*)*$/;
+
+// After an unmasked value, scanning resumes inside it to find nested assignments, unless the value is
+// longer than this. The cap keeps the scan linear on adversarial nesting.
+const MAX_INLINE_RESCAN_LENGTH = 256;
 
 const AUTH_HEADER_FIELD_NAMES = new Set([
   'authorization',
@@ -170,13 +244,13 @@ const NON_SECRET_PLURAL_TOKEN_METRIC_REGEX =
   /^(?:max|min|num|total|count|input|output|prompt|completion|cached|reasoning|estimated|exact|schema|payload|call|context|budget|saved|active_schema|saved_schema|total_call|payload_tokens)_tokens$/i;
 
 const JSON_UNESCAPED_KV_REGEX =
-  /("([A-Za-z_][A-Za-z0-9_-]{1,127})"\s*:\s*")([^"\\\r\n]*(?:\\[^"\r\n][^"\\\r\n]*)*)(")/g;
+  /("([A-Za-z_][A-Za-z0-9_.-]{1,127})"\s*:\s*")([^"\\\r\n]*(?:\\[^"\r\n][^"\\\r\n]*)*)(")/g;
 
 const JSON_UNESCAPED_NUMERIC_KV_REGEX =
-  /("([A-Za-z_][A-Za-z0-9_-]{1,127})"\s*:\s*)(-?\d+(?:\.\d+)?)(?=\s*[,}\]\r\n])/g;
+  /("([A-Za-z_][A-Za-z0-9_.-]{1,127})"\s*:\s*)(-?\d+(?:\.\d+)?)(?=\s*[,}\]\r\n])/g;
 
 const JSON_ESCAPED_KV_REGEX =
-  /(\\"([A-Za-z_][A-Za-z0-9_-]{1,127})\\"\s*:\s*\\")([^"\\\r\n]+)(\\")/g;
+  /(\\"([A-Za-z_][A-Za-z0-9_.-]{1,127})\\"\s*:\s*\\")([^"\\\r\n]+)(\\")/g;
 
 const CODE_EXPRESSION_RHS_REGEX =
   /(?:[A-Za-z0-9_.$][ \t]*\(|;[ \t]*$|=>|\b(?:await|new|return|function|process\.env|os\.getenv|os\.environ|import|require)\b)/;
@@ -216,10 +290,34 @@ export function toSnakeCaseIdentifier(key: string): string {
     .toLowerCase();
 }
 
+/** Whether the last segment of `spring.datasource.password` or `auth.api.key` names a secret. */
+function isSensitiveKeyPath(path: string): boolean {
+  const lastDot = path.lastIndexOf('.');
+  if (lastDot < 0) {
+    return isSensitiveFieldName(path);
+  }
+  const last = path.slice(lastDot + 1);
+  const parent = path.slice(path.lastIndexOf('.', lastDot - 1) + 1, lastDot);
+  if (/^tokens$/i.test(last)) {
+    // `usage.tokens` and `llm.input.tokens` are counters.
+    return /^(?:api|auth|access|refresh|session|bearer|secret|client)$/i.test(parent);
+  }
+  return isSensitiveFieldName(/^keys?$/i.test(last) ? `${parent}_${last}` : last);
+}
+
 export function isSensitiveFieldName(key: string): boolean {
   const raw = key.trim();
   if (!raw || raw.length > 128) {
     return false;
+  }
+  if (raw.includes('.')) {
+    if (isSensitiveKeyPath(raw)) {
+      return true;
+    }
+    if (/tokens$/i.test(raw)) {
+      return false;
+    }
+    // Also keep fields such as `secret_key.prod`.
   }
   const snake = toSnakeCaseIdentifier(raw);
   const compact = snake.replace(/_/g, '');
@@ -544,7 +642,12 @@ function redactSingleEnvOrYamlLine(line: string, acc: HitAccumulator): string {
     }
 
     const { value: rawUnquoted, trailing } = splitUnquotedValueAndComment(rhs);
-    if (rawUnquoted.includes('"') || rawUnquoted.includes("'")) {
+    if (
+      rawUnquoted.includes('"') ||
+      rawUnquoted.includes("'") ||
+      // Masked by an earlier pass, which chose to keep the rest of the line.
+      rawUnquoted.startsWith('[REDACTED:ENV_SECRET]')
+    ) {
       return line;
     }
     const isEnvStyleUpperKey = /^[A-Z][A-Z0-9_]+$/.test(keyName);
@@ -620,13 +723,371 @@ function redactEnvAndYamlLinesLinear(input: string, acc: HitAccumulator): string
   let changed = false;
   for (let i = 0; i < parts.length; i += 2) {
     const original = parts[i]!;
-    const redacted = redactSingleEnvOrYamlLine(original, acc);
+    const marker = DIFF_MARKER_REGEX.exec(original)?.[0] ?? '';
+    const redacted = marker + redactSingleEnvOrYamlLine(original.slice(marker.length), acc);
     if (redacted !== original) {
       parts[i] = redacted;
       changed = true;
     }
   }
   return changed ? parts.join('') : input;
+}
+
+function skipBlanksBackward(input: string, index: number): number {
+  let i = index;
+  while (i > 0 && (input[i - 1] === ' ' || input[i - 1] === '\t')) {
+    i -= 1;
+  }
+  return i;
+}
+
+/**
+ * Whether the key starts an indented line (also in a diff, but not in `set -x` output: `+ key=`).
+ * Indented lowercase `key=value` lines are usually keyword arguments in code.
+ */
+function isIndentedLineStart(input: string, keyStart: number): boolean {
+  const isLineStart = (index: number): boolean =>
+    index === 0 || input[index - 1] === '\n' || input.endsWith('\\n', index);
+
+  const indentStart = skipBlanksBackward(input, keyStart);
+  if (indentStart === keyStart) {
+    return false;
+  }
+  return (
+    isLineStart(indentStart) ||
+    (keyStart - indentStart > 1 && input[indentStart - 1] === '+' && isLineStart(indentStart - 1))
+  );
+}
+
+/** `--password-stdin`, `--ask-pass`, `--pass-through`: what follows is not a secret. */
+function isValuelessFlag(key: string): boolean {
+  return VALUELESS_FLAG_REGEX.test(key) || PASS_VERB_FLAG_REGEX.test(key);
+}
+
+function isSecretValueFlag(key: string): boolean {
+  return isSensitiveKeyPath(key) && !isValuelessFlag(key);
+}
+
+function isVariableOrTemplate(text: string, openQuote: QuoteToken | '' = ''): boolean {
+  // `$NAME` is literal text inside single quotes.
+  const expandsVariables = openQuote !== "'" && openQuote !== "\\'";
+  return TEMPLATE_VARIABLE_REGEX.test(text) || (expandsVariables && SHELL_VARIABLE_REGEX.test(text));
+}
+
+function isSensitiveMetavariable(text: string): boolean {
+  return METAVARIABLE_REGEX.test(text) && isSensitiveFieldName(text);
+}
+
+/** The flag name when `value` is the argument of a secret flag, as in `["--password", "hunter2"]`. */
+function getSecretFlagKey(flag: unknown, value: unknown): string | undefined {
+  if (typeof flag !== 'string' || (typeof value !== 'string' && typeof value !== 'number')) {
+    return undefined;
+  }
+  const key = CLI_SPLIT_OPT_REGEX.exec(flag)?.[1];
+  if (!key || !isSecretValueFlag(key)) {
+    return undefined;
+  }
+  return typeof value === 'string' && (value.startsWith('-') || isVariableOrTemplate(value))
+    ? undefined
+    : key;
+}
+
+/** Splits `--password=correct horse`, which is a single argument in an array. */
+function splitSecretFlagArgument(arg: unknown): { prefix: string; key: string; value: string } | undefined {
+  const match = typeof arg === 'string' ? CLI_INLINE_OPT_REGEX.exec(arg) : null;
+  if (!match) {
+    return undefined;
+  }
+  const [, flag, name, value] = match as unknown as [string, string, string, string];
+  const key = flag.startsWith('--') ? name : stripDefinePrefix(name);
+  return isSecretValueFlag(key) && !isVariableOrTemplate(value) && !isSensitiveMetavariable(value)
+    ? { prefix: `${flag}=`, key, value }
+    : undefined;
+}
+
+/** `-Dpassword=x` defines `password` for Java, CMake and similar tools. */
+function stripDefinePrefix(key: string): string {
+  return key[0] === 'D' && !isSensitiveKeyPath(key) ? key.slice(1) : key;
+}
+
+/** Returns the part of the input to mask, or `undefined` to leave the value alone. */
+type ValueSelector = (
+  value: ShellValue,
+  openQuotes: ReadonlySet<QuoteToken>,
+) => ShellValue | undefined;
+
+/**
+ * Masks the values that follow matches of `prefixRegex`. `selectMatch` rejects a match by returning
+ * `undefined`, before its value is read.
+ */
+function maskValuesLinear(
+  input: string,
+  prefixRegex: RegExp,
+  acc: HitAccumulator,
+  selectMatch: (
+    match: RegExpExecArray,
+    valueStart: number,
+  ) => { syntax: ValueSyntax; selectValue: ValueSelector } | undefined,
+): string {
+  const pieces: string[] = [];
+  let cursor = 0;
+  let quotes: OpenQuoteTracker | undefined;
+  let match: RegExpExecArray | null;
+
+  prefixRegex.lastIndex = 0;
+  while ((match = prefixRegex.exec(input)) !== null) {
+    const valueStart = prefixRegex.lastIndex;
+    const selected = selectMatch(match, valueStart);
+    if (!selected) {
+      continue;
+    }
+    INLINE_NO_VALUE_REGEX.lastIndex = valueStart;
+    if (INLINE_NO_VALUE_REGEX.test(input)) {
+      continue;
+    }
+
+    quotes ??= new OpenQuoteTracker(input);
+    const openQuotes = quotes.openAt(valueStart);
+    const value = readShellValue(input, valueStart, openQuotes, selected.syntax);
+    if (!value) {
+      continue;
+    }
+    const secret = selected.selectValue(value, openQuotes);
+    if (!secret) {
+      if (value.end - valueStart > MAX_INLINE_RESCAN_LENGTH) {
+        prefixRegex.lastIndex = value.end;
+      }
+      continue;
+    }
+
+    acc.record('env_secret', '[REDACTED:ENV_SECRET]', 1);
+    pieces.push(
+      input.slice(cursor, valueStart),
+      `${secret.openQuote}[REDACTED:ENV_SECRET]${secret.closeQuote}`,
+    );
+    cursor = secret.end;
+    prefixRegex.lastIndex = secret.end;
+  }
+
+  if (cursor === 0) {
+    return input;
+  }
+  pieces.push(input.slice(cursor));
+  return pieces.join('');
+}
+
+type InlineAssignmentStyle = 'env-flag' | 'env' | 'loose' | 'flag' | 'split-flag';
+
+function isInlineNonSecretValue(
+  value: ShellValue,
+  key: string,
+  style: InlineAssignmentStyle,
+  textBefore: string,
+): boolean {
+  const { text, openQuote, trailing } = value;
+  if (
+    isLikelyNonSecretValue(text, { explicitSensitiveField: openQuote !== '' || style !== 'loose' }) ||
+    isVariableOrTemplate(text, openQuote)
+  ) {
+    return true;
+  }
+  if (openQuote) {
+    // HTML keyboard shortcut: `<a accesskey="n">`.
+    return key === 'accesskey' && text.length === 1;
+  }
+  if (style !== 'env-flag' && COUNTER_KEY_REGEX.test(key) && COUNTER_VALUE_REGEX.test(text)) {
+    return true;
+  }
+
+  switch (style) {
+    case 'env-flag':
+    case 'env':
+      return false;
+    case 'flag':
+      return isSensitiveMetavariable(text);
+    case 'split-flag':
+      return (
+        /^[A-Z][A-Z_]*$/.test(text) ||
+        FLAG_DOC_WORD_REGEX.test(text.replace(/[.:?!]$/, '')) ||
+        (PROSE_WORD_REGEX.test(text) && FLAG_DOC_LEAD_REGEX.test(textBefore))
+      );
+    case 'loose':
+      // Lowercase keys are also keyword arguments, attributes, JSX attributes and SQL parameters.
+      return (
+        CODE_RECEIVER_REGEX.test(key) ||
+        CODE_DECLARATION_REGEX.test(textBefore) ||
+        INLINE_CODE_VALUE_REGEX.test(text) ||
+        // `x=>y` and `user->token`.
+        (/[=-]$/.test(text) && trailing.startsWith('>')) ||
+        (/^[:@]/.test(text) && isSensitiveFieldName(text.slice(1))) ||
+        (trailing !== '' &&
+          CODE_REFERENCE_REGEX.test(text) &&
+          (text.includes('.') || isSensitiveFieldName(text)))
+      );
+  }
+}
+
+function redactInlineAssignmentsLinear(input: string, acc: HitAccumulator): string {
+  if (!input.includes('=') && !input.includes('--')) {
+    return input;
+  }
+
+  return maskValuesLinear(input, INLINE_ASSIGNMENT_REGEX, acc, (match, valueStart) => {
+    const matchStart = match.index;
+    const textBefore = input.slice(Math.max(0, matchStart - 12), matchStart);
+    const [, dashes, assignedKey, splitFlagKey] = match;
+    if (splitFlagKey !== undefined) {
+      if (
+        !isSecretValueFlag(splitFlagKey) ||
+        FLAG_NON_VALUE_START_REGEX.test(input[valueStart] ?? '')
+      ) {
+        return undefined;
+      }
+      return {
+        syntax: 'shell',
+        selectValue: (value) =>
+          isInlineNonSecretValue(value, splitFlagKey, 'split-flag', textBefore) ||
+          // Aligned help output: `--passphrase      Encrypt with a passphrase`.
+          (/[ \t]{2}$/.test(match[0]) && PROSE_WORD_REGEX.test(value.text))
+            ? undefined
+            : value,
+      };
+    }
+
+    const key = dashes === '-' ? stripDefinePrefix(assignedKey!) : assignedKey!;
+    if (!isSensitiveKeyPath(key) || (dashes && PASS_VERB_FLAG_REGEX.test(key))) {
+      return undefined;
+    }
+
+    let style: InlineAssignmentStyle = /^[A-Z][A-Z0-9_]+$/.test(key) ? 'env' : 'loose';
+    if (dashes) {
+      style = 'flag';
+    } else if (ENV_FLAG_BEFORE_KEY_REGEX.test(textBefore)) {
+      style = 'env-flag';
+    }
+    if (
+      style === 'loose' &&
+      input[valueStart] !== '"' &&
+      input[valueStart] !== "'" &&
+      isIndentedLineStart(input, matchStart)
+    ) {
+      return undefined;
+    }
+    return {
+      syntax: style === 'loose' ? 'code' : 'shell',
+      selectValue: (word) => {
+        const value =
+          (style !== 'loose' && readQuotedArgumentValue(input, matchStart, valueStart)) || word;
+        return isInlineNonSecretValue(value, key, style, textBefore) ? undefined : value;
+      },
+    };
+  });
+}
+
+/**
+ * Covers what `redactSingleEnvOrYamlLine` leaves alone: unclosed quotes, quotes in the middle of a
+ * value, and dotted or hyphenated keys. These lines are often code, so plain expressions are kept.
+ */
+function redactLineAssignmentsLinear(input: string, acc: HitAccumulator): string {
+  if (!input.includes('=') && !input.includes(':')) {
+    return input;
+  }
+
+  return maskValuesLinear(input, LINE_ASSIGNMENT_REGEX, acc, (match, valueStart) => {
+    const key = match[1]!;
+    const separator = match[2]!;
+    if (!isSensitiveKeyPath(key)) {
+      return undefined;
+    }
+    // Without spaces, only a property such as `db.password=x` is not a shell word (`-Ddb.password=x` is).
+    const keyStart = valueStart - separator.length - key.length;
+    if (separator === '=' && (!key.includes('.') || input[keyStart - 1] === '-')) {
+      return undefined;
+    }
+    const isCoveredByLineRule = (
+      separator.includes(':') ? /^[A-Za-z0-9_-]+$/ : /^[A-Za-z0-9_]+$/
+    ).test(key);
+
+    const selectValue: ValueSelector = (value, openQuotes) => {
+      const { text, openQuote, trailing } = value;
+      if (
+        isLikelyNonSecretValue(text, { explicitSensitiveField: true }) ||
+        isVariableOrTemplate(text, openQuote)
+      ) {
+        return undefined;
+      }
+      if (openQuote) {
+        return value;
+      }
+      if (isCoveredByLineRule && openQuotes.size > 0) {
+        // In `"ok\npassword: x"` the line rule stops at the quote that ends the string, so apply it
+        // to the text before that quote.
+        const whole = extendValueToLineEnd(input, value, openQuotes);
+        const line = match[0].replace(/^(?:\n|\\n)?[+-]*/, '') + input.slice(valueStart, whole.end);
+        return redactSingleEnvOrYamlLine(line, new HitAccumulator()) === line ? undefined : whole;
+      }
+      if (
+        LINE_CODE_VALUE_REGEX.test(text) ||
+        EMPTY_PREFIXED_STRING_REGEX.test(text) ||
+        INLINE_CODE_VALUE_REGEX.test(text) ||
+        PROSE_WORD_REGEX.test(text) ||
+        SHORT_NUMBER_REGEX.test(text) ||
+        (isCoveredByLineRule
+          ? !/["']/.test(text)
+          : CODE_RECEIVER_REGEX.test(key) ||
+            (IDENTIFIER_PATH_REGEX.test(text) && (trailing !== '' || !/\d/.test(text))))
+      ) {
+        return undefined;
+      }
+      return extendValueToLineEnd(input, value, openQuotes);
+    };
+    return { syntax: 'line', selectValue };
+  });
+}
+
+function redactInlineTablesLinear(input: string, acc: HitAccumulator): string {
+  if (!input.includes('=')) {
+    return input;
+  }
+  return maskValuesLinear(input, INLINE_TABLE_REGEX, acc, (match) => {
+    const key = match[1]!;
+    return isSensitiveKeyPath(key)
+      ? {
+          syntax: 'code',
+          selectValue: (value) => (isInlineNonSecretValue(value, key, 'loose', '') ? undefined : value),
+        }
+      : undefined;
+  });
+}
+
+function redactQuotedFlagValuesLinear(input: string, acc: HitAccumulator): string {
+  if (!input.includes('"--') && !input.includes("'--")) {
+    return input;
+  }
+
+  return maskValuesLinear(input, QUOTED_FLAG_REGEX, acc, (match) => {
+    // A call such as `.option("--token", "API token")` declares the flag.
+    let before = match.index;
+    while (before > 0 && /\s/.test(input[before - 1]!)) {
+      before -= 1;
+    }
+    if (!isSecretValueFlag(match[2]!) || input[before - 1] === '(') {
+      return undefined;
+    }
+    // `add_argument("-p", "--password", "Account password")`.
+    const followsShortFlag = SHORT_FLAG_DECLARATION_REGEX.test(
+      input.slice(Math.max(0, before - 24), before),
+    );
+    const selectValue: ValueSelector = (value) =>
+      value.text.startsWith('-') ||
+      (followsShortFlag && value.text.includes(' ')) ||
+      isLikelyNonSecretValue(value.text, { explicitSensitiveField: true }) ||
+      isVariableOrTemplate(value.text, value.openQuote) ||
+      (/^[A-Za-z_-]+$/.test(value.text) && isSensitiveFieldName(value.text))
+        ? undefined
+        : value;
+    return { syntax: 'line', selectValue };
+  });
 }
 
 export class SecretRedactor {
@@ -662,40 +1123,25 @@ export class SecretRedactor {
     for (let i = 0; i < args.length; i += 1) {
       const rawArg = typeof args[i] === 'string' ? args[i]! : String(args[i] ?? '');
 
-      if ((rawArg === '-e' || rawArg === '--env') && typeof args[i + 1] === 'string') {
-        result.push(rawArg);
-        const nextArg = args[i + 1]!;
+      const nextArg = args[i + 1];
+
+      if ((rawArg === '-e' || rawArg === '--env') && typeof nextArg === 'string') {
         const envKv = ENV_KV_ARG_REGEX.exec(nextArg);
-        if (envKv?.[1] && envKv[2] !== undefined && isSensitiveFieldName(envKv[1])) {
-          const direct = this.redactString(envKv[2]);
-          const maskedVal =
-            direct.totalRedactions > 0
-              ? direct.value
-              : isLikelyNonSecretValue(envKv[2], { explicitSensitiveField: true })
-                ? envKv[2]
-                : '[REDACTED:ENV_SECRET]';
-          result.push(`${envKv[1]}=${maskedVal}`);
-        } else {
-          result.push(this.redactString(nextArg).value);
-        }
+        result.push(
+          rawArg,
+          envKv?.[1] && envKv[2] !== undefined && isSensitiveFieldName(envKv[1])
+            ? `${envKv[1]}=${this.maskArgumentValue(envKv[2])}`
+            : this.redactString(nextArg).value,
+        );
         i += 1;
         continue;
       }
 
       const inlineOpt = CLI_INLINE_OPT_REGEX.exec(rawArg);
       if (inlineOpt?.[1] && inlineOpt[2] && inlineOpt[3] !== undefined) {
-        const flagWithDashes = inlineOpt[1];
-        const flagKey = inlineOpt[2];
-        const rawVal = inlineOpt[3];
-        if (isSensitiveFieldName(flagKey)) {
-          const direct = this.redactString(rawVal);
-          const maskedVal =
-            direct.totalRedactions > 0
-              ? direct.value
-              : isLikelyNonSecretValue(rawVal, { explicitSensitiveField: true })
-                ? rawVal
-                : '[REDACTED:ENV_SECRET]';
-          result.push(`${flagWithDashes}=${maskedVal}`);
+        const [, flag, name, value] = inlineOpt as unknown as [string, string, string, string];
+        if (isSensitiveFieldName(flag.startsWith('--') ? name : stripDefinePrefix(name))) {
+          result.push(`${flag}=${this.maskArgumentValue(value)}`);
           continue;
         }
       }
@@ -704,19 +1150,11 @@ export class SecretRedactor {
       if (
         splitOpt?.[1] &&
         isSensitiveFieldName(splitOpt[1]) &&
-        typeof args[i + 1] === 'string' &&
-        !args[i + 1]!.startsWith('-')
+        !isValuelessFlag(splitOpt[1]) &&
+        typeof nextArg === 'string' &&
+        !nextArg.startsWith('-')
       ) {
-        result.push(rawArg);
-        const nextVal = args[i + 1]!;
-        const direct = this.redactString(nextVal);
-        const maskedVal =
-          direct.totalRedactions > 0
-            ? direct.value
-            : isLikelyNonSecretValue(nextVal, { explicitSensitiveField: true })
-              ? nextVal
-              : '[REDACTED:ENV_SECRET]';
-        result.push(maskedVal);
+        result.push(rawArg, this.maskArgumentValue(nextArg));
         i += 1;
         continue;
       }
@@ -725,6 +1163,14 @@ export class SecretRedactor {
     }
 
     return result;
+  }
+
+  /** Masks a whole secret argument, unless another rule already masked all of it. */
+  private maskArgumentValue(value: string): string {
+    const redacted = this.redactString(value).value;
+    return isLikelyNonSecretValue(redacted, { explicitSensitiveField: true })
+      ? redacted
+      : '[REDACTED:ENV_SECRET]';
   }
 
   public redactValue<T>(input: T): RedactionResult<T> {
@@ -844,14 +1290,16 @@ export class SecretRedactor {
       const copy = new Array<unknown>(current.length);
       for (let i = 0; i < current.length; i += 1) {
         const originalItem = current[i];
-        const nextItem = this.walkValue(
-          originalItem,
+        const flag = splitSecretFlagArgument(originalItem);
+        const redactedItem = this.walkValue(
+          flag ? flag.value : originalItem,
           acc,
           seen,
           depth + 1,
-          parentKey,
+          flag?.key ?? getSecretFlagKey(current[i - 1], originalItem) ?? parentKey,
           jsonUnwrapDepth,
         );
+        const nextItem = flag ? `${flag.prefix}${String(redactedItem)}` : redactedItem;
         copy[i] = nextItem;
         if (nextItem !== originalItem) {
           mutated = true;
@@ -940,31 +1388,11 @@ export class SecretRedactor {
       });
     }
 
-    CLI_ENV_FLAG_REGEX.lastIndex = 0;
-    current = current.replace(
-      CLI_ENV_FLAG_REGEX,
-      (
-        full,
-        prefix: string,
-        keyName: string,
-        dqVal: string | undefined,
-        sqVal: string | undefined,
-        uqVal: string | undefined,
-      ) => {
-        if (!isSensitiveFieldName(keyName)) {
-          return full;
-        }
-        const raw = dqVal ?? sqVal ?? uqVal ?? '';
-        if (isLikelyNonSecretValue(raw, { explicitSensitiveField: true })) {
-          return full;
-        }
-        acc.record('env_secret', '[REDACTED:ENV_SECRET]', 1);
-        const quote = dqVal !== undefined ? '"' : sqVal !== undefined ? "'" : '';
-        return `${prefix}${quote}[REDACTED:ENV_SECRET]${quote}`;
-      },
-    );
-
     current = redactEnvAndYamlLinesLinear(current, acc);
+    current = redactLineAssignmentsLinear(current, acc);
+    current = redactInlineAssignmentsLinear(current, acc);
+    current = redactInlineTablesLinear(current, acc);
+    current = redactQuotedFlagValuesLinear(current, acc);
 
     JSON_UNESCAPED_KV_REGEX.lastIndex = 0;
     current = current.replace(

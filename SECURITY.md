@@ -37,4 +37,4 @@
 
 Do **not** open a public GitHub issue for security vulnerabilities (such as redaction bypasses, policy-gate escapes, or daemon CSRF/DNS-rebinding vectors).
 
-Report vulnerabilities privately through **GitHub Private Vulnerability Reporting** on `hex-wave-ai/ctx-visor` (`Security` -> `Report a vulnerability`). We aim to acknowledge reports within 48 hours.
+Report vulnerabilities privately through **GitHub Private Vulnerability Reporting** on `artx23/ctx-visor` (`Security` -> `Report a vulnerability`). We aim to acknowledge reports within 48 hours.

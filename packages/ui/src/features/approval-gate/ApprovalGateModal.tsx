@@ -350,7 +350,7 @@ export function ApprovalQueueView({
       <EmptyState
         icon={<ShieldCheck />}
         title="No pending approvals"
-        description="High-risk actions like destructive SQL or out-of-workspace file mutations pause here for your confirmation."
+        description="Risky calls, such as DROP TABLE, rm -rf or paths outside the workspace, wait here for your decision."
       />
     );
   }

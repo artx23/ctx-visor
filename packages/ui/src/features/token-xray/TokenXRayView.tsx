@@ -397,9 +397,9 @@ export function TokenXRayView({
         title="No MCP servers connected yet"
         description={
           <>
-            Run <code className="font-mono text-visor-accent">npx ctx-visor init</code> and open
-            Claude Desktop, Claude Code, OpenAI Codex, or Cursor to see how much context your MCP
-            tools use.
+            Run <code className="font-mono text-visor-accent">ctx-visor init</code>, then start or
+            restart Claude Desktop, Claude Code, OpenAI Codex, or Cursor to see how much context your
+            MCP tools use.
           </>
         }
       />
@@ -415,7 +415,7 @@ export function TokenXRayView({
       <section aria-label="Context footprint overview" className="flex flex-col gap-3">
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
           <div
-            title="Counted with the o200k_base tokenizer. Enabled tool schemas are sent in the model context window on every prompt."
+            title="Counted with the o200k_base tokenizer. Some agents send all enabled tool definitions with every request. Others load them only when needed and use fewer tokens."
             className={showServerSplit ? 'sm:col-span-2 lg:row-span-2' : 'sm:col-span-2 lg:col-span-1'}
           >
             {showServerSplit ? (
@@ -425,9 +425,10 @@ export function TokenXRayView({
                     What your tool definitions cost
                   </h2>
                   <p className="text-ui text-visor-muted">
-                    Sent to the model with every prompt ·{' '}
-                    {formatInteger(enabledToolsCount)} enabled tools across{' '}
-                    {formatInteger(servers.length)} servers
+                    {formatInteger(enabledToolsCount)} enabled tool
+                    {enabledToolsCount === 1 ? '' : 's'} across{' '}
+                    {formatInteger(servers.length)} servers · costs less if your agent loads tools
+                    on demand
                   </p>
                 </div>
                 <DonutChart
@@ -447,7 +448,7 @@ export function TokenXRayView({
               <MetricCard
                 label="Tool definitions"
                 value={`${formatTokensCompact(stats.activeSchemaTokens)} tokens`}
-                sublabel={`${formatInteger(enabledToolsCount)} enabled tools across ${formatInteger(servers.length)} servers`}
+                sublabel={`${formatInteger(enabledToolsCount)} enabled tool${enabledToolsCount === 1 ? '' : 's'} · costs less if your agent loads tools on demand`}
                 tone="accent"
                 icon={<Layers />}
               />
@@ -455,7 +456,7 @@ export function TokenXRayView({
           </div>
           <MetricCard
             icon={<Leaf />}
-            label="Context saved"
+            label={stats.savedSchemaTokens > 0 ? 'Context saved (up to)' : 'Context saved'}
             value={`${formatTokensCompact(stats.savedSchemaTokens)} tokens`}
             sublabel={
               disabledToolsCount > 0
@@ -468,7 +469,7 @@ export function TokenXRayView({
             icon={<ArrowLeftRight />}
             label="MCP call tokens"
             value={`${formatTokensCompact(stats.totalCallTokens)} tokens`}
-            sublabel={`${formatInteger(totalCalls)} tool call${totalCalls === 1 ? '' : 's'} executed`}
+            sublabel={`${formatInteger(totalCalls)} call${totalCalls === 1 ? '' : 's'}, including blocked ones`}
             tone="neutral"
           />
         </div>
@@ -479,8 +480,8 @@ export function TokenXRayView({
             className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-visor-ok-fill/40 bg-visor-ok-fill/10 px-3.5 py-2 text-sm"
           >
             <span className="text-visor-fg">
-              {escapeVisualSpoofingText(lastUndo.label)}. Changes apply live without restarting your
-              agent.
+              {escapeVisualSpoofingText(lastUndo.label)}. Calls are blocked or allowed at once, but
+              some agents show the new tool list only after a restart.
             </span>
             <div className="flex items-center gap-2">
               <Button
@@ -788,8 +789,8 @@ export function TokenXRayView({
                 <div className="text-sm font-medium text-visor-fg">Tool availability</div>
                 <div className="text-ui text-visor-muted">
                   {drawerTool.enabled
-                    ? 'Visible to your AI agent on every prompt'
-                    : 'Hidden from your AI agent to save context window'}
+                    ? 'Available to your AI agent'
+                    : 'Calls are blocked. It uses no context once your agent reloads its tool list'}
                 </div>
               </div>
               <Switch

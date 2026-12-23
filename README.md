@@ -42,7 +42,7 @@ Cost is an estimate from public API prices. It is not your bill and not your sub
 
 ![A session: token breakdown by type, and a table of models with calls, reasoning effort and cost share](./docs/images/session.png)
 
-### Protection: what was hidden or stopped
+### Protection: what was masked or stopped
 
 - **Secrets in MCP results are masked** before the agent sees them: common provider keys, JWTs, private keys, database URLs, values of keys such as `PASSWORD` or `API_KEY` in `.env` and YAML text, and your own patterns.
 - **Risky tool calls wait for you.** `DROP TABLE`, `rm -rf`, credential folders such as `~/.ssh`, and path arguments outside the workspace need your approval. Requests appear only on the web page, so keep it open. After 35 seconds without an answer the call is blocked.

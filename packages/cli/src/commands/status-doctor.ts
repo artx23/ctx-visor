@@ -324,7 +324,7 @@ export async function runStatusCommand(options: StatusCommandOptions): Promise<n
       'Live Telemetry (o200k_base):',
       `  Active Schema Tax:  ${formatCompactTokens(s.activeSchemaTokens)} tokens (${s.serversCount} servers)`,
       `  Saved Schema Tax:   ${formatCompactTokens(s.savedSchemaTokens)} tokens`,
-      `  Call Payload Burn:  ${formatCompactTokens(s.totalCallTokens)} tokens (${s.totalRpcEvents} RPCs)`,
+      `  MCP Call Tokens:    ${formatCompactTokens(s.totalCallTokens)} tokens${s.totalCallsCount === undefined ? '' : ` (${s.totalCallsCount} calls)`}`,
       `  Secrets Redacted:   ${s.redactedSecretsCount}`,
       `  Blocked Calls:      ${s.blockedCallsCount}`,
       `  Active Sessions:    ${s.activeSessionsCount} (${s.pendingApprovalsCount} pending approvals)`,
@@ -488,7 +488,7 @@ export async function runDoctorCommand(options: DoctorCommandOptions): Promise<n
       label: 'Local Fast Shim',
       status: 'fail',
       message: safe(
-        `${shim.error ?? 'Missing local shim'} (${configSummary.wrappedServers} wrapped server(s) depend on it).`,
+        `${shim.error ?? 'Missing local shim'} (${configSummary.wrappedServers} wrapped server(s) may depend on it).`,
       ),
     });
   } else {
@@ -566,7 +566,7 @@ export async function runDoctorCommand(options: DoctorCommandOptions): Promise<n
       label: 'Agent MCP Configs',
       status: 'fail',
       message: safe(
-        `Wrapped servers point to a missing wrapper executable: ${brokenWrappedShims.join(', ')}. Re-run "ctx-visor init".`,
+        `Wrapped servers point to a missing wrapper executable: ${brokenWrappedShims.join(', ')}. Run "ctx-visor init". If this check still fails, run "ctx-visor restore --all" and then "ctx-visor init".`,
       ),
     });
   } else if (configSummary.discoveredFiles === 0) {

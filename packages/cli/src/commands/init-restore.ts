@@ -449,7 +449,7 @@ export async function runInitCommand(options: InitCommandOptions): Promise<numbe
       `Wrapped ${totalToWrap} MCP server(s) across ${manifest.entries.length} config file(s).\n` +
       `Backup snapshot: ${safe(manifest.backupId)}\n` +
       `Rollback anytime: ctx-visor restore --backup ${safe(manifest.backupId)}\n` +
-      `Open Web Studio: ctx-visor ui\n`,
+      `Restart your agent, then open Web Studio: ctx-visor ui\n`,
   );
   if (shim.ephemeralWarning) {
     options.io.stdout.write(`Warning: ${safe(shim.ephemeralWarning)}\n`);

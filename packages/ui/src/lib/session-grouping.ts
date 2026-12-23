@@ -309,7 +309,7 @@ export function buildUnifiedProtectionActions(
         headline: evt.blocked
           ? `Action blocked in ${evt.serverName} / ${toolName}`
           : evt.redactionCount > 0
-            ? `Hid ${evt.redactionCount} secret${evt.redactionCount === 1 ? '' : 's'} in ${evt.serverName} / ${toolName}`
+            ? `Masked ${evt.redactionCount} secret${evt.redactionCount === 1 ? '' : 's'} in ${evt.serverName} / ${toolName}`
             : `${evt.serverName} / ${toolName}`,
         detail:
           evt.policyReason ??
@@ -352,7 +352,7 @@ export function buildUnifiedProtectionActions(
           reqAction.detail = evt.policyReason ?? reqAction.detail;
         } else if (reqAction.redactionCount > 0 && reqAction.status !== 'blocked') {
           reqAction.status = 'secret_hidden';
-          reqAction.headline = `Hid ${reqAction.redactionCount} secret${reqAction.redactionCount === 1 ? '' : 's'} from AI in ${reqAction.serverName} / ${reqAction.toolName}`;
+          reqAction.headline = `Masked ${reqAction.redactionCount} secret${reqAction.redactionCount === 1 ? '' : 's'} in ${reqAction.serverName} / ${reqAction.toolName}`;
           reqAction.detail = cleanSecretLabels(reqAction.redactionHits);
         }
         continue;
@@ -370,7 +370,7 @@ export function buildUnifiedProtectionActions(
       headline: evt.blocked
         ? `Action blocked in ${evt.serverName} / ${toolName}`
         : evt.redactionCount > 0
-          ? `Hid ${evt.redactionCount} secret${evt.redactionCount === 1 ? '' : 's'} from AI in ${evt.serverName} / ${toolName}`
+          ? `Masked ${evt.redactionCount} secret${evt.redactionCount === 1 ? '' : 's'} in ${evt.serverName} / ${toolName}`
           : `${evt.serverName} / ${toolName}`,
       detail:
         evt.policyReason ??

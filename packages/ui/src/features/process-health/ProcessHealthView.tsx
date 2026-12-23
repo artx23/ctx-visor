@@ -76,9 +76,8 @@ export function ProcessHealthView({
       <div className="flex flex-wrap items-center justify-between gap-2 text-ui text-visor-muted">
         <span>Supervised MCP child process trees and per-connection call tokens.</span>
         <span>
-          Tip: turn any server or tool off in 1 click from{' '}
-          <strong className="font-semibold text-visor-fg">Context</strong> without restarting your
-          agent.
+          Tip: turn off servers and tools you do not need in{' '}
+          <strong className="font-semibold text-visor-fg">Context</strong>.
         </span>
       </div>
 

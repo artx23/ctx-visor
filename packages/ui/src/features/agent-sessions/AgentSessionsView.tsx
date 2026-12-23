@@ -493,12 +493,12 @@ export function AgentSessionsView({
               value={
                 activeSession.tokensAvailable
                   ? formatTokensCompact(computeActiveModelTokens(activeSession.tokens))
-                  : 'VM isolated'
+                  : 'No data'
               }
               sublabel={
                 activeSession.tokensAvailable
                   ? `${formatTokensCompact(activeSession.tokens.newInputTokens + activeSession.tokens.cacheWriteTokens)} new in · ${formatTokensCompact(activeSession.tokens.outputTokens)} out`
-                  : 'Transcript stored inside Cowork VM'
+                  : 'No session log found'
               }
               tone="accent"
             />
@@ -519,14 +519,17 @@ export function AgentSessionsView({
                     : activeSession.lastContextWindowTokens &&
                         activeSession.lastContextWindowTokens > 0
                       ? `~${formatTokensCompact(activeSession.lastContextWindowTokens)}`
-                      : '0'
+                      : '—'
               }
               sublabel={
                 activeSession.mcpTokens > 0
-                  ? `${activeSession.measuredMcpCallCount < activeSession.mcpCallCount ? `${activeSession.measuredMcpCallCount} of ${activeSession.mcpCallCount} calls measured` : `${activeSession.mcpCallCount} wrapped call${activeSession.mcpCallCount === 1 ? '' : 's'}`}${activeSession.redactionCount > 0 ? ` · ${activeSession.redactionCount} secret${activeSession.redactionCount === 1 ? '' : 's'} hidden` : ''}${activeSession.blockedCount > 0 ? ` · ${activeSession.blockedCount} blocked` : ''}`
+                  ? `${activeSession.measuredMcpCallCount < activeSession.mcpCallCount ? `${activeSession.measuredMcpCallCount} of ${activeSession.mcpCallCount} calls measured` : `${activeSession.mcpCallCount} wrapped call${activeSession.mcpCallCount === 1 ? '' : 's'}`}${activeSession.redactionCount > 0 ? ` · ${activeSession.redactionCount} secret${activeSession.redactionCount === 1 ? '' : 's'} masked` : ''}${activeSession.blockedCount > 0 ? ` · ${activeSession.blockedCount} blocked` : ''}`
                   : activeSession.mcpCallCount > 0
                     ? 'From the transcript, no recent ctx-visor data'
-                    : 'Current conversation context size'
+                    : activeSession.lastContextWindowTokens &&
+                        activeSession.lastContextWindowTokens > 0
+                      ? 'Current conversation context size'
+                      : 'Size not found in the session log'
               }
               tone={
                 activeSession.blockedCount > 0
@@ -621,7 +624,7 @@ export function AgentSessionsView({
                               {task.redactionCount > 0 && (
                                 <Badge tone="warn">
                                   {task.redactionCount} secret{task.redactionCount === 1 ? '' : 's'}{' '}
-                                  hidden
+                                  masked
                                 </Badge>
                               )}
                             </div>
@@ -731,7 +734,7 @@ export function AgentSessionsView({
                                       {fw && fw.redactionCount > 0 && (
                                         <Badge tone="warn">
                                           {fw.redactionCount} secret
-                                          {fw.redactionCount === 1 ? '' : 's'} hidden
+                                          {fw.redactionCount === 1 ? '' : 's'} masked
                                         </Badge>
                                       )}
                                       {step.isError && !fw?.blocked && (
@@ -742,7 +745,7 @@ export function AgentSessionsView({
                                     <div className="ml-auto flex shrink-0 items-center gap-2.5 text-ui text-visor-muted tabular-nums">
                                       {fw && fw.mcpTokens > 0 ? (
                                         <span
-                                          title={`Exact MCP call tokens profiled by ctx-visor (${formatInteger(fw.mcpTokens)} o200k_base tokens)`}
+                                          title={`MCP call tokens counted by ctx-visor (o200k_base): ${formatInteger(fw.mcpTokens)}`}
                                           className={stepTokensClass(fw.mcpTokens)}
                                         >
                                           {formatTokensCompact(fw.mcpTokens)} tokens
@@ -806,7 +809,7 @@ export function AgentSessionsView({
                 {inspectedFirewallCall.redactionPlaceholders.length > 0 && (
                   <div className="rounded-lg border border-visor-warn-fill/40 bg-visor-warn-fill/10 p-3">
                     <div className="text-sm font-semibold text-visor-warn">
-                      Secrets hidden from agent
+                      Secrets masked
                     </div>
                     <div className="mt-1.5 flex flex-wrap gap-1.5">
                       {inspectedFirewallCall.redactionPlaceholders.map((p) => (
@@ -911,7 +914,7 @@ export function AgentSessionsView({
           <MetricCard
             icon={<ShieldCheck />}
             label="Protection"
-            value={`${selectedMcpGroup.redactionCount} hidden · ${selectedMcpGroup.blockedCount} blocked`}
+            value={`${selectedMcpGroup.redactionCount} masked · ${selectedMcpGroup.blockedCount} blocked`}
             sublabel="Secrets masked & calls stopped"
             tone={
               selectedMcpGroup.blockedCount > 0
@@ -926,7 +929,7 @@ export function AgentSessionsView({
         <div className="rounded-lg border border-visor-border bg-visor-surface p-4">
           <h3 className="mb-3 text-sm font-semibold text-visor-fg">Recent MCP tool calls</h3>
           {grpEvents.length === 0 ? (
-            <p className="text-sm text-visor-muted">No recent calls in memory buffer.</p>
+            <p className="text-sm text-visor-muted">No recent calls to show.</p>
           ) : (
             <ul className="divide-y divide-visor-border/60">
               {grpEvents
@@ -998,7 +1001,7 @@ export function AgentSessionsView({
               )}
               {sess.redactionCount > 0 && (
                 <Badge tone="warn">
-                  {sess.redactionCount} secret{sess.redactionCount === 1 ? '' : 's'} hidden
+                  {sess.redactionCount} secret{sess.redactionCount === 1 ? '' : 's'} masked
                 </Badge>
               )}
             </div>
@@ -1048,9 +1051,11 @@ export function AgentSessionsView({
                 {localReader.antigravityDetected && <Badge tone="ok">Antigravity detected</Badge>}
               </div>
               <p className="mt-1.5 text-sm leading-relaxed text-visor-muted">
-                Connect local session metadata in read-only mode to inspect project folders, session
-                titles, task execution timers, and model token usage alongside MCP firewall calls.
-                Raw chat messages are never copied into ctx-visor.
+                See projects, tasks, models and token usage next to your MCP calls. To show these,
+                ctx-visor reads the session logs on this computer, which contain your full
+                conversations. Of that text it keeps only short excerpts in memory: titles (often
+                the start of a prompt) and parts of tool arguments, with known secret formats
+                masked. Nothing from the logs is written to disk, and the logs are never changed.
               </p>
             </div>
 
@@ -1167,7 +1172,7 @@ export function AgentSessionsView({
                         )}
                         {grp.redactionCount > 0 && (
                           <Badge tone="warn">
-                            {grp.redactionCount} secret{grp.redactionCount === 1 ? '' : 's'} hidden
+                            {grp.redactionCount} secret{grp.redactionCount === 1 ? '' : 's'} masked
                           </Badge>
                         )}
                       </div>
@@ -1201,7 +1206,7 @@ export function AgentSessionsView({
             Connected &amp; ready (0 tool calls yet):{' '}
             <strong className="font-medium text-visor-fg">
               {idleMcpPipeGroups
-                .map((g) => `${escapeVisualSpoofingText(g.agentLabel)} (${g.serverNames.length} servers)`)
+                .map((g) => `${escapeVisualSpoofingText(g.agentLabel)} (${g.serverNames.length} server${g.serverNames.length === 1 ? '' : 's'})`)
                 .join(', ')}
             </strong>
           </span>

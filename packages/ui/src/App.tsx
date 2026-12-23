@@ -305,13 +305,17 @@ export function App() {
                 <p className="mt-1 text-sm leading-relaxed text-visor-muted">
                   Run{' '}
                   <code className="rounded bg-visor-elevated px-1.5 py-0.5 font-mono text-visor-fg">
-                    npx ctx-visor ui
+                    ctx-visor ui
                   </code>{' '}
                   (or{' '}
                   <code className="rounded bg-visor-elevated px-1.5 py-0.5 font-mono text-visor-fg">
                     npx ctx-visor ui --demo
                   </code>
-                  ) to open an authenticated tab automatically, or paste a one-time session code.
+                  ) to open a connected tab, or paste the code from the link that{' '}
+                  <code className="rounded bg-visor-elevated px-1.5 py-0.5 font-mono whitespace-nowrap text-visor-fg">
+                    ctx-visor ui --no-open
+                  </code>{' '}
+                  prints.
                 </p>
                 {authError && (
                   <p role="alert" className="mt-1.5 text-sm text-visor-danger">
@@ -322,7 +326,7 @@ export function App() {
 
               <form
                 onSubmit={(e) => void handleManualUnlock(e)}
-                className="flex flex-wrap items-center gap-2"
+                className="flex flex-wrap items-center gap-2 lg:shrink-0"
               >
                 <label htmlFor={codeInputId} className="visually-hidden">
                   One-time session code

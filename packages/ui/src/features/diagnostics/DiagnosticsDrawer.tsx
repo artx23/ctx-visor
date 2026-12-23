@@ -91,8 +91,9 @@ export function DiagnosticsDrawer({
                 </Badge>
               </div>
               <p className="mt-0.5 text-ui text-visor-muted">
-                Reads session titles, task durations, and model token counts locally without copying
-                chat transcripts into ctx-visor.
+                Reads the session logs on this computer for titles, times, models and token counts.
+                Short excerpts, such as the start of a prompt, stay in memory and are never written
+                to disk.
               </p>
             </div>
 

@@ -50,7 +50,7 @@ const STATUS_META: Record<
   { label: string; tone: BadgeTone; Icon: LucideIcon }
 > = {
   blocked: { label: 'Blocked', tone: 'danger', Icon: Ban },
-  secret_hidden: { label: 'Secret hidden', tone: 'warn', Icon: EyeOff },
+  secret_hidden: { label: 'Secret masked', tone: 'warn', Icon: EyeOff },
   approved: { label: 'Allowed once', tone: 'ok', Icon: CircleCheck },
   allowed: { label: 'Allowed', tone: 'neutral', Icon: Check },
 };
@@ -142,16 +142,16 @@ export function ProtectionView({
       <section aria-label="Protection summary" className="grid grid-cols-1 gap-3 sm:grid-cols-3">
         <MetricCard
           icon={<KeyRound />}
-          label="Secrets hidden from AI"
+          label="Secrets masked"
           value={formatInteger(stats.redactedSecretsCount)}
-          sublabel="API keys, tokens & DB URIs masked"
+          sublabel="API keys, tokens and DB URIs in MCP traffic"
           tone={stats.redactedSecretsCount > 0 ? 'warn' : 'neutral'}
         />
         <MetricCard
           icon={<Ban />}
           label="Blocked actions"
           value={formatInteger(stats.blockedCallsCount)}
-          sublabel="Stopped before reaching tools or disk"
+          sublabel="Stopped before reaching the MCP server"
           tone={stats.blockedCallsCount > 0 ? 'danger' : 'neutral'}
         />
         <MetricCard
@@ -254,7 +254,7 @@ export function ProtectionView({
           icon={<ShieldCheck />}
           title={
             filterMode === 'protection'
-              ? 'All clear — no blocked actions or leaked secrets'
+              ? 'Nothing blocked or masked in recent calls'
               : 'No MCP tool calls recorded yet'
           }
           description={
@@ -349,8 +349,12 @@ export function ProtectionView({
             {selectedAction.redactionHits.length > 0 && (
               <div className="rounded-lg border border-visor-warn-fill/40 bg-visor-warn-fill/10 p-3">
                 <div className="text-sm font-semibold text-visor-warn">
-                  Secrets masked before reaching the AI model
+                  Secrets masked
                 </div>
+                <p className="mt-0.5 text-ui text-visor-muted">
+                  In tool results, the agent sees only the masked text. Arguments from the agent are
+                  masked here, but the server gets them unchanged.
+                </p>
                 <div className="mt-2 flex flex-wrap gap-1.5">
                   {selectedAction.redactionHits.map((hit, idx) => (
                     <Badge key={`${hit.ruleId}-${idx}`} tone="warn" className="font-mono">

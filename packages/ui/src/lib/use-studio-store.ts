@@ -284,7 +284,7 @@ export function useStudioStore(): StudioStore {
     async (rawInput: string): Promise<boolean> => {
       const trimmed = rawInput.trim();
       if (!trimmed) {
-        setAuthError('Enter a valid bootstrap code from "npx ctx-visor ui".');
+        setAuthError('Enter the code from the link that "ctx-visor ui --no-open" prints.');
         return false;
       }
 
@@ -318,7 +318,7 @@ export function useStudioStore(): StudioStore {
         }
 
         lockAndScrubSession(
-          'Bootstrap code expired or invalid. Run "npx ctx-visor ui" (or restart "--demo") for a fresh session.',
+          'Session code expired or invalid. Run "ctx-visor ui" (or restart the demo) to connect again.',
         );
         return false;
       } catch {
@@ -528,7 +528,7 @@ export function useStudioStore(): StudioStore {
           }
           if (probe.status === 401 || probe.status === 403) {
             lockAndScrubSession(
-              'Studio session expired or daemon restarted. Run "npx ctx-visor ui" for a new session code.',
+              'Studio session expired or daemon restarted. Run "ctx-visor ui" to connect again.',
             );
             return;
           }
@@ -562,7 +562,7 @@ export function useStudioStore(): StudioStore {
       init: RequestInit,
     ): Promise<{ ok: boolean; status: number; errorMessage?: string }> => {
       if (!uiToken) {
-        setActionError('Session is locked. Connect with a fresh bootstrap code first.');
+        setActionError('Session is locked. Run "ctx-visor ui" to connect again.');
         return { ok: false, status: 401 };
       }
       const reqGen = authGenerationRef.current;
@@ -579,7 +579,7 @@ export function useStudioStore(): StudioStore {
           return { ok: false, status: 0 };
         }
         if (res.status === 401) {
-          lockAndScrubSession('Session expired. Run "npx ctx-visor ui" for a new session code.');
+          lockAndScrubSession('Session expired. Run "ctx-visor ui" to connect again.');
           return { ok: false, status: 401 };
         }
         if (!res.ok) {
@@ -659,7 +659,7 @@ export function useStudioStore(): StudioStore {
       antigravity?: boolean;
     }): Promise<boolean> => {
       if (!uiToken) {
-        setActionError('Session is locked. Connect with a fresh bootstrap code first.');
+        setActionError('Session is locked. Run "ctx-visor ui" to connect again.');
         return false;
       }
       const reqGen = authGenerationRef.current;
@@ -676,7 +676,7 @@ export function useStudioStore(): StudioStore {
           return false;
         }
         if (res.status === 401) {
-          lockAndScrubSession('Session expired. Run "npx ctx-visor ui" for a new session code.');
+          lockAndScrubSession('Session expired. Run "ctx-visor ui" to connect again.');
           return false;
         }
         if (!res.ok) {
@@ -714,7 +714,7 @@ export function useStudioStore(): StudioStore {
         return false;
       }
       if (res.status === 401) {
-        lockAndScrubSession('Session expired. Run "npx ctx-visor ui" for a new session code.');
+        lockAndScrubSession('Session expired. Run "ctx-visor ui" to connect again.');
         return false;
       }
       if (!res.ok) {
@@ -740,7 +740,7 @@ export function useStudioStore(): StudioStore {
           return null;
         }
         if (res.status === 401) {
-          lockAndScrubSession('Session expired. Run "npx ctx-visor ui" for a new session code.');
+          lockAndScrubSession('Session expired. Run "ctx-visor ui" to connect again.');
           return null;
         }
         if (!res.ok) {

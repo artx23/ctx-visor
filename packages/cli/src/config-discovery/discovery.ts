@@ -9,6 +9,7 @@ import type {
   AgentConfigTarget,
   AgentKind,
   ConfigPatchPlan,
+  DiscoveredServerEntry,
   InspectedConfigFile,
 } from './types.js';
 
@@ -160,6 +161,20 @@ export function discoverAgentConfigTargets(context: DiscoveryContext = {}): Agen
   return filtered;
 }
 
+/** Only `~/.claude.json` keeps servers of single projects next to the global ones. */
+function hasClaudeProjects(target: Pick<AgentConfigTarget, 'agent' | 'scope'>): boolean {
+  return target.agent === 'claude-code' && target.scope === 'global';
+}
+
+export function inspectConfigContent(
+  target: Pick<AgentConfigTarget, 'agent' | 'format' | 'scope'>,
+  content: string,
+): { servers: DiscoveredServerEntry[]; parseError?: string } {
+  return target.format === 'toml'
+    ? inspectCodexToml(content)
+    : inspectJsonMcpConfig(content, { includeClaudeProjects: hasClaudeProjects(target) });
+}
+
 export function inspectConfigTarget(
   target: AgentConfigTarget,
   options: { cwd?: string } = {},
@@ -196,19 +211,7 @@ export function inspectConfigTarget(
     };
   }
 
-  if (target.format === 'toml') {
-    const inspected = inspectCodexToml(decoded.text);
-    return {
-      target,
-      exists: true,
-      parseError: inspected.parseError,
-      servers: inspected.servers,
-    };
-  }
-
-  const inspected = inspectJsonMcpConfig(decoded.text, {
-    includeClaudeProjects: target.agent === 'claude-code' && target.scope === 'global',
-  });
+  const inspected = inspectConfigContent(target, decoded.text);
   return {
     target,
     exists: true,
@@ -233,7 +236,7 @@ export function computeConfigPatchForTarget(
   }
   return patchJsonMcpConfig(content, {
     wrapper,
-    includeClaudeProjects: target.agent === 'claude-code' && target.scope === 'global',
+    includeClaudeProjects: hasClaudeProjects(target),
     onlyServers,
   });
 }

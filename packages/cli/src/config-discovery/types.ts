@@ -12,6 +12,19 @@ export interface AgentConfigTarget {
 
 export type ServerEntryStatus = 'unwrapped' | 'wrapped' | 'skipped_remote' | 'invalid';
 
+export interface TextSpan {
+  start: number;
+  end: number;
+}
+
+/** Where a server's values sit in the config text, so they can be edited in place. */
+export interface ServerValueSpans {
+  command: TextSpan;
+  args?: TextSpan;
+  /** The whole `args` property. Omitted if cutting it out would lose a comment next to it. */
+  argsProperty?: TextSpan;
+}
+
 export interface DiscoveredServerEntry {
   serverName: string;
   /** Optional container context (e.g., project path inside `~/.claude.json`). */
@@ -21,6 +34,10 @@ export interface DiscoveredServerEntry {
   args?: string[];
   /** Original wrapped target command when `status === 'wrapped'`. */
   wrappedTargetCommand?: string;
+  /** Original wrapped target arguments when `status === 'wrapped'`. */
+  wrappedTargetArgs?: string[];
+  /** Present when `status` is `'wrapped'` or `'unwrapped'`. */
+  spans?: ServerValueSpans;
   reason?: string;
 }
 

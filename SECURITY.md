@@ -57,7 +57,8 @@ Web Studio can show token usage from the session logs that Claude Code, Claude D
 ### Active in Config Discovery & CLI Automation
 
 8. **Atomic Configuration Backups & Path Containment:**
-   - Before modifying agent config files (`~/.codex/config.toml`, Claude Code, Cursor, Claude Desktop), `ctx-visor init` verifies live file hashes, writes backups (`0600` on POSIX) and SHA-256 digests under `~/.ctx-visor/backups/<timestamp>/`, updates targets via atomic `fsync` + rename, and commits `manifest.json` last. Project-scoped config symlinks resolving outside the workspace are rejected.
+   - Before modifying agent config files (`~/.codex/config.toml`, Claude Code, Cursor, Claude Desktop), `ctx-visor init` verifies live file hashes, writes backups (`0600` on POSIX) and SHA-256 digests under `~/.ctx-visor/backups/<timestamp>/`, updates targets via atomic `fsync` + rename, and commits `manifest.json` last. Project-scoped config symlinks resolving outside the workspace are rejected, by `restore` too.
+   - `ctx-visor restore` verifies the SHA-256 digest of each backup. It writes the whole file back only if the config did not change after `init`. In a changed config it edits only `command` and `args` of the servers that `init` wrapped. With `--force`, a config that cannot be edited this way is replaced with its backup.
    - Backups are exact copies. They contain any API keys from the `env` blocks of your configs, in plain text, and are not deleted automatically.
 
 ## Network Access

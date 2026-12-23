@@ -15,7 +15,7 @@ Usage:
 
 Commands:
   init                Discover and wrap local MCP configs (OpenAI Codex, Claude, Cursor)
-  restore             Restore original MCP configs from atomic SHA-256 backups
+  restore             Unwrap MCP servers and restore the original configs from backups
   wrap -- <cmd...>    Run fast stdio JSON-RPC firewall shim around an MCP server
   ui [--demo]         Launch Web Studio on http://${DEFAULT_DAEMON_HOST}:${DEFAULT_DAEMON_PORT}
   status              Show local daemon status, saved tokens, and redacted secrets
@@ -29,7 +29,7 @@ Options:
   --list              List available backup snapshots (restore)
   --all               Roll back all backup snapshots from newest to oldest (restore)
   --backup <id>       Restore a specific backup snapshot ID (restore)
-  --force             Overwrite manually edited config files during restore
+  --force             Use the whole backup for configs that cannot be unwrapped (restore)
   --demo              Start Web Studio with simulated MCP traffic in an isolated environment
   --no-open           Print Web Studio URL without launching the system browser
   --port <port>       Override local daemon port for Web Studio

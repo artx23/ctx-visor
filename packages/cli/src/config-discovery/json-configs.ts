@@ -4,7 +4,7 @@ import {
   isWrappedByCtxVisor,
   type WrapperInvocationSpec,
 } from './shim-manager.js';
-import type { ConfigPatchPlan, DiscoveredServerEntry } from './types.js';
+import type { ConfigPatchPlan, DiscoveredServerEntry, ServerValueSpans } from './types.js';
 
 interface SpanEdit {
   start: number;
@@ -272,6 +272,31 @@ function getUniqueObjectProp(
   return obj.properties.find((p) => p.key === key);
 }
 
+function getServerValueSpans(
+  src: string,
+  serverObj: Extract<JsoncNode, { type: 'object' }>,
+  commandProp: JsoncProperty,
+  argsProp: JsoncProperty | undefined,
+): ServerValueSpans {
+  const command = { start: commandProp.value.start, end: commandProp.value.end };
+  if (!argsProp) {
+    return { command };
+  }
+  const args = { start: argsProp.value.start, end: argsProp.value.end };
+  const index = serverObj.properties.indexOf(argsProp);
+  const previous = serverObj.properties[index - 1];
+  const next = serverObj.properties[index + 1];
+  // Only a plain comma may be cut together with the property; a comment there must survive.
+  const isPlainComma = (start: number, end: number) => /^\s*,\s*$/.test(src.slice(start, end));
+  let argsProperty: ServerValueSpans['argsProperty'];
+  if (previous && isPlainComma(previous.value.end, argsProp.keyStart)) {
+    argsProperty = { start: previous.value.end, end: args.end };
+  } else if (!previous && next && isPlainComma(args.end, next.keyStart)) {
+    argsProperty = { start: argsProp.keyStart, end: next.keyStart };
+  }
+  return { command, args, argsProperty };
+}
+
 function normalizeWrapperOption(
   options?: { shimPath?: string; wrapper?: WrapperInvocationSpec },
 ): WrapperInvocationSpec | undefined {
@@ -385,6 +410,7 @@ function inspectMcpServersMap(
       );
     }
 
+    const spans = getServerValueSpans(src, serverObj, commandProp, argsProp);
     const wrappedCheck = isWrappedByCtxVisor(commandVal, argsVal);
     if (wrappedCheck.wrapped) {
       if (!wrappedCheck.valid) {
@@ -406,6 +432,8 @@ function inspectMcpServersMap(
           command: commandVal,
           args: argsVal,
           wrappedTargetCommand: wrappedCheck.targetCommand,
+          wrappedTargetArgs: wrappedCheck.targetArgs,
+          spans,
         });
         acc.alreadyWrappedServers.push(serverName);
       }
@@ -433,6 +461,7 @@ function inspectMcpServersMap(
       status: 'unwrapped',
       command: commandVal,
       args: argsVal,
+      spans,
     });
 
     if (!wrapper || (onlyServers && !onlyServers.has(serverName))) {

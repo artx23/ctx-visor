@@ -20,6 +20,7 @@ import {
   restoreBackupSnapshot,
 } from '../src/config-discovery/backup-manager.js';
 import { inspectCodexToml, patchCodexToml } from '../src/config-discovery/codex-toml.js';
+import { computeConfigPatchForTarget } from '../src/config-discovery/discovery.js';
 import { inspectJsonMcpConfig, patchJsonMcpConfig } from '../src/config-discovery/json-configs.js';
 import {
   buildPosixShimContent,
@@ -31,6 +32,8 @@ import {
   parseShimTargets,
   resolveWrapperInvocationSpec,
 } from '../src/config-discovery/shim-manager.js';
+import type { AgentConfigTarget } from '../src/config-discovery/types.js';
+import { runRestoreCommand } from '../src/commands/init-restore.js';
 import { getVisorPaths } from '../src/shared/paths.js';
 import { parseWrapArgs } from '../src/wrap-entry.js';
 
@@ -551,13 +554,13 @@ describe('Shim manager and atomic SHA-256 backup/restore', () => {
     writeFileSync(codexConfigPath, planCodex.patchedContent, 'utf8');
     writeFileSync(cursorPath, planCursor.patchedContent, 'utf8');
 
-    // Missing live file requires --force to recreate.
+    // A deleted config must not hold up the others; only --force recreates it.
     unlinkSync(cursorPath);
     const missingRes = restoreBackupSnapshot(paths, { backupId: manifest1.backupId });
-    expect(missingRes.ok).toBe(false);
-    expect(missingRes.outcomes[1]?.status).toBe('skipped_drifted');
-    // Two-phase preflight must NOT touch file 1 when file 2 fails preflight.
-    expect(readFileSync(codexConfigPath, 'utf8')).toBe(planCodex.patchedContent);
+    expect(missingRes.ok).toBe(true);
+    expect(missingRes.outcomes.map((o) => o.status)).toEqual(['restored', 'skipped_missing']);
+    expect(readFileSync(codexConfigPath, 'utf8')).toBe(originalToml);
+    expect(existsSync(cursorPath)).toBe(false);
 
     const recreateForced = restoreBackupSnapshot(paths, {
       backupId: manifest1.backupId,
@@ -585,5 +588,369 @@ describe('Shim manager and atomic SHA-256 backup/restore', () => {
     expect(tampered.outcomes[1]?.reason).toContain('SHA-256');
     expect(readFileSync(codexConfigPath, 'utf8')).toBe(planCodex.patchedContent);
     expect(existsSync(codexConfigPath)).toBe(true);
+  });
+});
+
+describe('Restore of configs that changed after init', () => {
+  const tempDirs: string[] = [];
+
+  function setup() {
+    const root = mkdtempSync(join(tmpdir(), 'ctx-visor-restore-'));
+    tempDirs.push(root);
+    const paths = getVisorPaths(join(root, '.ctx-visor'));
+
+    function makeTarget(
+      agent: AgentConfigTarget['agent'],
+      fileName: string,
+      content: string,
+    ): AgentConfigTarget {
+      const filePath = join(root, fileName);
+      writeFileSync(filePath, content, { encoding: 'utf8', mode: 0o600 });
+      return {
+        agent,
+        format: agent === 'codex' ? 'toml' : 'json',
+        scope: 'global',
+        filePath,
+        label: agent,
+      };
+    }
+
+    function init(targets: AgentConfigTarget[], onlyServers?: string[], cwd = root) {
+      const patches = targets.map((target) => {
+        const originalBytes = readFileSync(target.filePath);
+        const plan = computeConfigPatchForTarget(
+          target,
+          originalBytes.toString('utf8'),
+          { command: paths.shimExecutable, prefixArgs: [], usesDirectNodeOnWin32: false },
+          onlyServers && new Set(onlyServers),
+        );
+        expect(plan.changed).toBe(true);
+        return {
+          target,
+          originalBytes,
+          patchedContent: plan.patchedContent,
+          wrappedServers: plan.wrappedServers,
+        };
+      });
+      return applyPatchesWithAtomicBackup(paths, patches, cwd);
+    }
+
+    const read = (target: AgentConfigTarget) => readFileSync(target.filePath, 'utf8');
+    const edit = (target: AgentConfigTarget, from: string, to: string) => {
+      const before = read(target);
+      expect(before).toContain(from);
+      writeFileSync(target.filePath, before.replace(from, () => to), 'utf8');
+    };
+    const runRestore = async (options: { all?: boolean; force?: boolean } = {}) => {
+      let stdout = '';
+      const exitCode = await runRestoreCommand({
+        list: false,
+        all: options.all,
+        force: options.force === true,
+        dryRun: false,
+        env: { CTX_VISOR_HOME: paths.homeDir },
+        homeDir: root,
+        io: {
+          stdout: { write: (text: string) => ((stdout += text), true) },
+          stderr: { write: () => true },
+        } as unknown as Parameters<typeof runRestoreCommand>[0]['io'],
+      });
+      return { exitCode, stdout };
+    };
+    return { root, paths, makeTarget, init, read, edit, runRestore };
+  }
+
+  afterEach(() => {
+    while (tempDirs.length > 0) {
+      rmSync(tempDirs.pop()!, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    }
+  });
+
+  it('unwraps only the servers in ~/.claude.json and keeps what the agent wrote since', () => {
+    const { paths, makeTarget, init, read, edit } = setup();
+    const original = JSON.stringify(
+      {
+        numStartups: 1,
+        mcpServers: {
+          memory: { command: 'npx', args: ['-y', '@mcp/memory'], env: { KEY: 'value' } },
+          bare: { command: 'my-server', env: {} },
+          remote: { type: 'http', url: 'https://example.com/mcp' },
+        },
+        projects: {
+          '/work/a': { mcpServers: { memory: { command: 'node', args: ['a.js'] } }, history: [] },
+        },
+      },
+      null,
+      2,
+    );
+    const target = makeTarget('claude-code', '.claude.json', original);
+    init([target]);
+    edit(target, '"numStartups": 1', '"numStartups": 2');
+    if (process.platform !== 'win32') {
+      chmodSync(target.filePath, 0o640);
+    }
+
+    const dryRun = restoreBackupSnapshot(paths, { dryRun: true });
+    expect(dryRun.ok).toBe(true);
+    expect(dryRun.outcomes[0]?.status).toBe('would_unwrap');
+    expect(read(target)).toContain('"wrap"');
+
+    const res = restoreBackupSnapshot(paths);
+    expect(res.ok).toBe(true);
+    expect(res.outcomes[0]?.status).toBe('unwrapped');
+    expect(res.outcomes[0]?.reason).toContain('memory, bare, memory (/work/a)');
+    expect(res.outcomes[0]?.stillWrappedServers).toEqual([]);
+    expect(read(target)).toBe(original.replace('"numStartups": 1', '"numStartups": 2'));
+    if (process.platform !== 'win32') {
+      expect(statSync(target.filePath).mode & 0o777).toBe(0o640);
+    }
+
+    // A second run finds nothing left to do.
+    const again = restoreBackupSnapshot(paths);
+    expect(again.ok).toBe(true);
+    expect(again.outcomes[0]?.status).toBe('already_unwrapped');
+  });
+
+  it('unwraps a config that the agent wrote again in its own formatting', () => {
+    const { paths, makeTarget, init, read } = setup();
+    const target = makeTarget(
+      'claude-desktop',
+      'claude_desktop_config.json',
+      '{"mcpServers":{"a":{"command":"node","args":["a.js"]},"b":{"command":"b-server"}}}',
+    );
+    init([target]);
+    const live = JSON.parse(read(target)) as Record<string, unknown>;
+    writeFileSync(target.filePath, JSON.stringify({ ...live, theme: 'dark' }, null, 4), 'utf8');
+
+    expect(restoreBackupSnapshot(paths).ok).toBe(true);
+    expect(JSON.parse(read(target))).toEqual({
+      mcpServers: { a: { command: 'node', args: ['a.js'] }, b: { command: 'b-server' } },
+      theme: 'dark',
+    });
+  });
+
+  it.each(['\n', '\r\n'])('gives Codex TOML back its own formatting (line break %j)', (eol) => {
+    const { paths, makeTarget, init, read } = setup();
+    const original = [
+      '# my servers',
+      '[mcp_servers.github]',
+      "command = 'npx' # keep",
+      'args = [',
+      '  "-y", # yes',
+      '  "@mcp/github",',
+      ']',
+      '',
+      '[mcp_servers.github.env]',
+      'TOKEN = "x"',
+      '',
+      '[mcp_servers.bare]',
+      'command = "my-server"',
+      'startup_timeout_sec = 20',
+      '',
+    ].join(eol);
+    const target = makeTarget('codex', 'config.toml', original);
+    init([target]);
+    const added = ['', '[projects."/work/a"]', 'trust_level = "trusted"', ''].join(eol);
+    writeFileSync(target.filePath, read(target) + added, 'utf8');
+
+    expect(restoreBackupSnapshot(paths).outcomes[0]?.status).toBe('unwrapped');
+    expect(read(target)).toBe(original + added);
+  });
+
+  it('keeps edits to a wrapped server and does not bring deleted servers back', () => {
+    const { paths, makeTarget, init, read, edit } = setup();
+    const server = (name: string) => `[mcp_servers.${name}]\ncommand = "node"\nargs = ["${name}.js"]\n`;
+    const target = makeTarget(
+      'codex',
+      'config.toml',
+      ['edited', 'deleted', 'reverted', 'renamed'].map(server).join('\n'),
+    );
+    init([target]);
+    edit(target, '"edited.js"]', '"edited.js", "--verbose"]');
+    edit(target, read(target).split('\n\n')[1]!, '');
+    edit(target, read(target).split('\n\n').find((s) => s.includes('reverted'))!, server('reverted').trim());
+    edit(target, '[mcp_servers.renamed]', '[mcp_servers.new_name]');
+
+    const res = restoreBackupSnapshot(paths);
+    expect(res.ok).toBe(true);
+    expect(res.outcomes[0]?.reason).toMatch(/^edited\. /);
+    expect(res.outcomes[0]?.stillWrappedServers).toEqual(['new_name']);
+    const servers = inspectCodexToml(read(target)).servers;
+    expect(servers.map((s) => [s.serverName, s.status, s.args])).toEqual([
+      ['edited', 'unwrapped', ['edited.js', '--verbose']],
+      ['reverted', 'unwrapped', ['reverted.js']],
+      ['new_name', 'wrapped', expect.arrayContaining(['renamed', 'renamed.js'])],
+    ]);
+  });
+
+  it('replays several snapshots with --all, and the dry run predicts it', async () => {
+    const { paths, makeTarget, init, read, edit, runRestore } = setup();
+    const original = JSON.stringify({
+      n: 1,
+      mcpServers: { a: { command: 'a' }, b: { command: 'b' } },
+    });
+    const target = makeTarget('claude-code', '.claude.json', original);
+    init([target], ['a']);
+    init([target], ['b']);
+
+    const statuses = (dryRun: boolean) =>
+      restoreAllBackupSnapshots(paths, { dryRun }).map((r) => [r.ok, r.outcomes[0]?.status]);
+    // Not changed since init: both snapshots go back byte for byte.
+    expect(statuses(true)).toEqual([
+      [true, 'would_restore'],
+      [true, 'would_restore'],
+    ]);
+
+    const wrapped = read(target);
+    const single = await runRestore();
+    expect(single.exitCode).toBe(0);
+    expect(single.stdout).toContain('[restored]');
+    expect(single.stdout).toMatch(/Still wrapped in .*: a\..* run "ctx-visor restore --all"/);
+
+    writeFileSync(target.filePath, wrapped, 'utf8');
+    edit(target, '"n":1', '"n":2');
+    const changed = read(target);
+    expect(
+      restoreAllBackupSnapshots(paths, { dryRun: true }).map(({ ok, outcomes }) => [
+        ok,
+        outcomes[0]?.status,
+        outcomes[0]?.stillWrappedServers,
+      ]),
+    ).toEqual([
+      [true, 'would_unwrap', ['a']],
+      [true, 'would_unwrap', []],
+    ]);
+    expect(read(target)).toBe(changed);
+
+    const singleChanged = await runRestore();
+    expect(singleChanged.stdout).toContain('[unwrapped]');
+    expect(singleChanged.stdout).toMatch(/Still wrapped in .*: a\./);
+    writeFileSync(target.filePath, changed, 'utf8');
+    const all = await runRestore({ all: true });
+    expect(all.exitCode).toBe(0);
+    expect(all.stdout).not.toContain('Still wrapped');
+    expect(read(target)).toBe(original.replace('"n":1', '"n":2'));
+  });
+
+  it('keeps the still-wrapped note when an older snapshot is blocked', async () => {
+    const { makeTarget, init, edit, runRestore } = setup();
+    const claude = makeTarget(
+      'claude-code',
+      '.claude.json',
+      JSON.stringify({ n: 1, mcpServers: { a: { command: 'a' }, b: { command: 'b' } } }),
+    );
+    const cursor = makeTarget('cursor', 'mcp.json', '{"mcpServers":{"c":{"command":"c"}}}');
+    init([claude, cursor], ['a', 'c']);
+    init([claude], ['b']);
+    edit(claude, '"n":1', '"n":2');
+    writeFileSync(cursor.filePath, '{', 'utf8');
+
+    const res = await runRestore({ all: true });
+    expect(res.exitCode).toBe(1);
+    expect(res.stdout).toMatch(/\[unwrapped\] claude-code: .* b\./);
+    expect(res.stdout).toMatch(/\[skipped_blocked\] claude-code: /);
+    expect(res.stdout).toMatch(/Still wrapped in .*\.claude\.json: a\./);
+  });
+
+  it('keeps comments when line breaks changed, and cuts an added "args" wherever it stands', () => {
+    const { paths, makeTarget, init, read } = setup();
+    const toml = '[mcp_servers.a]\ncommand = "a"\nargs = [\n  # pinned\n  "pkg@1",\n]\n';
+    const codex = makeTarget('codex', 'config.toml', toml);
+    const cursor = makeTarget('cursor', 'mcp.json', '{"mcpServers":{"b":{"command":"b"}}}');
+    init([codex, cursor]);
+    writeFileSync(codex.filePath, read(codex).replace(/\n/g, '\r\n'), 'utf8');
+    const { b } = (JSON.parse(read(cursor)) as { mcpServers: { b: Record<string, unknown> } })
+      .mcpServers;
+    writeFileSync(
+      cursor.filePath,
+      JSON.stringify({ mcpServers: { b: { args: b.args, command: b.command } } }),
+      'utf8',
+    );
+
+    expect(restoreBackupSnapshot(paths).ok).toBe(true);
+    expect(read(codex)).toBe(toml.replace(/\n/g, '\r\n'));
+    expect(read(cursor)).toBe('{"mcpServers":{"b":{"command":"b"}}}');
+  });
+
+  it.skipIf(process.platform === 'win32')(
+    'does not follow a project config that now links out of the project',
+    () => {
+      const { root, paths, makeTarget, init, read } = setup();
+      const project = join(root, 'project');
+      mkdirSync(project);
+      const target: AgentConfigTarget = {
+        ...makeTarget('cursor', 'project/mcp.json', '{"mcpServers":{"a":{"command":"a"}}}'),
+        scope: 'project',
+      };
+      init([target], undefined, project);
+      const outside = join(root, 'outside.json');
+      writeFileSync(outside, `${read(target)}\n`, 'utf8');
+      const before = readFileSync(outside, 'utf8');
+      unlinkSync(target.filePath);
+      symlinkSync(outside, target.filePath);
+
+      for (const force of [false, true]) {
+        const res = restoreBackupSnapshot(paths, { force });
+        expect(res.outcomes[0]?.status).toBe('failed');
+        expect(res.outcomes[0]?.reason).toContain('outside the workspace');
+      }
+      expect(readFileSync(outside, 'utf8')).toBe(before);
+
+      // Without the project folder there is nothing to check against, and nothing to undo.
+      rmSync(project, { recursive: true });
+      expect(restoreBackupSnapshot(paths).outcomes[0]?.status).toBe('skipped_missing');
+    },
+  );
+
+  it.skipIf(process.platform === 'win32')(
+    'does not overwrite a config that changed after it was read',
+    () => {
+      const { paths, makeTarget, init, read, edit } = setup();
+      const json = '{"mcpServers":{"a":{"command":"a"}}}';
+      const claude = makeTarget('claude-desktop', 'claude.json', json);
+      const cursor = makeTarget('cursor', 'mcp.json', json);
+      init([claude, cursor]);
+      // Both entries now plan a write to one file, so the first write makes the second plan stale.
+      unlinkSync(cursor.filePath);
+      symlinkSync(claude.filePath, cursor.filePath);
+      edit(claude, '{"mcpServers"', '{"n":1,"mcpServers"');
+
+      const res = restoreBackupSnapshot(paths);
+      expect(res.ok).toBe(false);
+      expect(res.outcomes.map((o) => o.status)).toEqual(['unwrapped', 'failed']);
+      expect(res.outcomes[1]?.reason).toContain('changed while restore was running');
+      expect(read(claude)).toBe('{"n":1,"mcpServers":{"a":{"command":"a"}}}');
+    },
+  );
+
+  it('writes nothing when one changed config cannot be unwrapped safely', () => {
+    const { paths, makeTarget, init, read, edit } = setup();
+    const toml = '[mcp_servers.a]\ncommand = "a"\nargs = ["1"]\n';
+    const json = JSON.stringify({ mcpServers: { b: { command: 'b' } } });
+    const codex = makeTarget('codex', 'config.toml', toml);
+    const cursor = makeTarget('cursor', 'mcp.json', json);
+    init([codex, cursor]);
+    const wrappedToml = read(codex);
+    const wrappedJson = read(cursor);
+
+    for (const [broken, reason] of [
+      [wrappedJson.slice(0, -1), /cannot be parsed/],
+      [wrappedJson.replace('"--",', ''), /entry of b is not valid/],
+    ] as const) {
+      writeFileSync(cursor.filePath, broken, 'utf8');
+      const res = restoreBackupSnapshot(paths);
+      expect(res.ok).toBe(false);
+      expect(res.outcomes.map((o) => o.status)).toEqual(['skipped_blocked', 'skipped_drifted']);
+      expect(res.outcomes[1]?.reason).toMatch(reason);
+      expect(read(codex)).toBe(wrappedToml);
+      expect(read(cursor)).toBe(broken);
+    }
+
+    // --force uses the whole backup only where unwrapping is impossible.
+    writeFileSync(codex.filePath, `model = "x"\n${wrappedToml}`, 'utf8');
+    const forced = restoreBackupSnapshot(paths, { force: true });
+    expect(forced.outcomes.map((o) => o.status)).toEqual(['unwrapped', 'restored']);
+    expect(read(codex)).toBe(`model = "x"\n${toml}`);
+    expect(read(cursor)).toBe(json);
   });
 });

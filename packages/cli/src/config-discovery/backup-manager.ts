@@ -11,6 +11,7 @@ import {
 import { basename, isAbsolute, join, resolve, sep } from 'node:path';
 import type { VisorPaths } from '../shared/paths.js';
 import {
+  decodeStrictUtf8,
   readRegularFileOutcome,
   resolveWriteTargetPath,
   sha256Buffer,
@@ -22,6 +23,11 @@ import type {
   BackupFileEntry,
   BackupManifest,
 } from './types.js';
+import {
+  listWrappedServers,
+  unwrapConfigServers,
+  type ConfigUnwrapResult,
+} from './unwrap-configs.js';
 
 const SAFE_BACKUP_ID_REGEX = /^[A-Za-z0-9._-]{4,128}$/;
 const SHA256_HEX_REGEX = /^[0-9a-f]{64}$/;
@@ -37,8 +43,24 @@ export interface PendingFilePatch {
 export interface RestoreEntryOutcome {
   originalPath: string;
   agent: BackupFileEntry['agent'];
-  status: 'restored' | 'already_original' | 'skipped_drifted' | 'would_restore' | 'failed';
+  /**
+   * `restored`: the backup was written back byte for byte. `unwrapped`: the config had changed
+   * after `init`, so only the wrapped servers were put back.
+   */
+  status:
+    | 'restored'
+    | 'unwrapped'
+    | 'already_original'
+    | 'already_unwrapped'
+    | 'skipped_missing'
+    | 'skipped_drifted'
+    | 'skipped_blocked'
+    | 'would_restore'
+    | 'would_unwrap'
+    | 'failed';
   reason?: string;
+  /** Servers that still run through ctx-visor after this step. Omitted if the step did not finish. */
+  stillWrappedServers?: string[];
 }
 
 export interface RestoreSnapshotResult {
@@ -353,6 +375,244 @@ export function listBackupSnapshots(paths: VisorPaths): BackupManifest[] {
   return manifests;
 }
 
+/** One file can be recorded under two paths if it was moved and linked between two `init` runs. */
+export function resolveRealPath(filePath: string): string {
+  try {
+    return realpathSync(filePath);
+  } catch {
+    return filePath;
+  }
+}
+
+/** File contents that earlier steps of a dry run would have left behind, by real path. */
+type SimulatedFiles = Map<string, Buffer>;
+
+interface PlannedRestoreOp {
+  entry: BackupFileEntry;
+  /** Same rule as in `init`: a project config must not lead out of its project. */
+  access: { followSymlinks: true; restrictWithinDir?: string };
+  plannedOutcome: RestoreEntryOutcome;
+  write?: {
+    bytes: Buffer;
+    doneStatus: 'restored' | 'unwrapped';
+    /** Omitted to keep the current mode of the file. */
+    mode?: number;
+    /** Refuse to write if the file no longer has this hash. */
+    expectedLiveSha?: string;
+  };
+}
+
+function unwrapChangedConfig(
+  entry: BackupFileEntry,
+  liveBytes: Buffer,
+  backupBytes: Buffer,
+): ConfigUnwrapResult {
+  const live = decodeStrictUtf8(liveBytes);
+  const backup = decodeStrictUtf8(backupBytes);
+  if (!live.ok || !backup.ok) {
+    return { ok: false, reason: 'The config is not valid UTF-8' };
+  }
+  return unwrapConfigServers(entry, live.text, backup.text, entry.wrappedServers);
+}
+
+function planRestoreEntry(
+  backupDir: string,
+  projectDir: string,
+  entry: BackupFileEntry,
+  options: { force?: boolean; simulated?: SimulatedFiles },
+): PlannedRestoreOp {
+  const access = {
+    followSymlinks: true,
+    restrictWithinDir: entry.scope === 'project' ? projectDir : undefined,
+  } as const;
+  const plan = (
+    status: RestoreEntryOutcome['status'],
+    reason?: string,
+    write?: PlannedRestoreOp['write'],
+    finalBytes: Buffer | undefined = write?.bytes,
+  ): PlannedRestoreOp => ({
+    entry,
+    access,
+    plannedOutcome: {
+      originalPath: entry.originalPath,
+      agent: entry.agent,
+      status,
+      reason,
+      stillWrappedServers: finalBytes && listWrappedServers(entry, finalBytes.toString('utf8')),
+    },
+    write,
+  });
+
+  const backupFilePath = join(backupDir, entry.backupFileName);
+  if (
+    !isSafeSingleSegment(entry.backupFileName) ||
+    !existsSync(backupFilePath) ||
+    !isCanonicalChildOf(backupDir, backupFilePath)
+  ) {
+    return plan('failed', `Backup artifact "${entry.backupFileName}" is missing or invalid.`);
+  }
+
+  const backupRead = readRegularFileOutcome(backupFilePath, { followSymlinks: false });
+  if (backupRead.status !== 'ok') {
+    return plan('failed', `Unable to read backup artifact "${entry.backupFileName}".`);
+  }
+  if (sha256Buffer(backupRead.bytes) !== entry.sha256Before) {
+    return plan(
+      'failed',
+      'Backup artifact SHA-256 mismatch (snapshot integrity verification failed).',
+    );
+  }
+
+  const wholeFile = {
+    bytes: backupRead.bytes,
+    doneStatus: 'restored',
+    mode: entry.originalMode,
+  } as const;
+
+  let liveBytes = options.simulated?.get(resolveRealPath(entry.originalPath));
+  if (!liveBytes) {
+    const liveRead = readRegularFileOutcome(entry.originalPath, access);
+    if (liveRead.status === 'error') {
+      return plan('failed', `Cannot verify live config file (${liveRead.code}: ${liveRead.message}).`);
+    }
+    if (liveRead.status === 'missing') {
+      // A deleted file has nothing to unwrap, so it must not hold up the other configs.
+      return options.force
+        ? plan('would_restore', undefined, wholeFile)
+        : plan(
+            'skipped_missing',
+            'Config file not found. If you moved it, its servers are still wrapped.',
+          );
+    }
+    liveBytes = liveRead.bytes;
+  }
+
+  const liveSha = sha256Buffer(liveBytes);
+  if (liveSha === entry.sha256Before) {
+    return plan('already_original', undefined, undefined, liveBytes);
+  }
+  if (liveSha === entry.sha256After) {
+    return plan('would_restore', undefined, { ...wholeFile, expectedLiveSha: liveSha });
+  }
+
+  const unwrap = unwrapChangedConfig(entry, liveBytes, backupRead.bytes);
+  if (!unwrap.ok) {
+    return options.force
+      ? plan(
+          'would_restore',
+          `${unwrap.reason}, so the whole file is replaced with the backup.`,
+          wholeFile,
+        )
+      : plan(
+          'skipped_drifted',
+          `${unwrap.reason}. Fix it by hand and run restore again, or use "--force" to replace this file with the backup and lose every change made to it after "ctx-visor init".`,
+        );
+  }
+  if (unwrap.unwrappedServers.length === 0) {
+    return plan('already_unwrapped', undefined, undefined, liveBytes);
+  }
+  return plan(
+    'would_unwrap',
+    `${unwrap.unwrappedServers.join(', ')}. Other changes made after "ctx-visor init" are kept.`,
+    {
+      bytes: Buffer.from(unwrap.content, 'utf8'),
+      doneStatus: 'unwrapped',
+      expectedLiveSha: liveSha,
+    },
+  );
+}
+
+function executeRestoreOp(op: PlannedRestoreOp): RestoreEntryOutcome {
+  const { entry, access, plannedOutcome, write } = op;
+  if (!write) {
+    return plannedOutcome;
+  }
+  const fail = (reason: string): RestoreEntryOutcome => ({
+    originalPath: entry.originalPath,
+    agent: entry.agent,
+    status: 'failed',
+    reason,
+  });
+
+  try {
+    if (write.expectedLiveSha !== undefined) {
+      // Agents rewrite their configs while they run; never put back a stale copy.
+      const current = readRegularFileOutcome(entry.originalPath, access);
+      if (current.status !== 'ok' || sha256Buffer(current.bytes) !== write.expectedLiveSha) {
+        return fail('Config changed while restore was running. Run restore again.');
+      }
+    }
+    writeFileAtomic(entry.originalPath, write.bytes, { mode: write.mode, ...access });
+    const written = readRegularFileOutcome(entry.originalPath, access);
+    if (written.status !== 'ok' || !written.bytes.equals(write.bytes)) {
+      return fail('Post-restore verification failed. Run restore again.');
+    }
+    return { ...plannedOutcome, status: write.doneStatus };
+  } catch (err: unknown) {
+    return fail(err instanceof Error ? err.message : String(err));
+  }
+}
+
+function restoreSnapshot(
+  paths: VisorPaths,
+  snapshot: BackupManifest,
+  options: { force?: boolean; dryRun?: boolean; simulated?: SimulatedFiles },
+): RestoreSnapshotResult {
+  const backupDir = join(paths.backupsDir, snapshot.backupId);
+
+  // Validate every backup artifact and live target before writing any bytes.
+  const ops = snapshot.entries.map((entry) =>
+    planRestoreEntry(backupDir, snapshot.cwd, entry, options),
+  );
+  const canProceed = ops.every(
+    ({ plannedOutcome: { status } }) => status !== 'failed' && status !== 'skipped_drifted',
+  );
+
+  if (!canProceed) {
+    return {
+      backupId: snapshot.backupId,
+      dryRun: options.dryRun === true,
+      outcomes: ops.map(({ entry, plannedOutcome, write }) =>
+        write
+          ? {
+              originalPath: entry.originalPath,
+              agent: entry.agent,
+              status: 'skipped_blocked',
+              reason: 'Not written, because another config from this backup has a problem.',
+            }
+          : plannedOutcome,
+      ),
+      ok: false,
+    };
+  }
+
+  if (options.dryRun) {
+    for (const { entry, write } of ops) {
+      if (write) {
+        options.simulated?.set(resolveRealPath(entry.originalPath), write.bytes);
+      }
+    }
+    return {
+      backupId: snapshot.backupId,
+      dryRun: true,
+      outcomes: ops.map((op) => op.plannedOutcome),
+      ok: true,
+    };
+  }
+
+  const outcomes = ops.map(executeRestoreOp);
+  return {
+    backupId: snapshot.backupId,
+    dryRun: false,
+    outcomes,
+    ok: outcomes.every((outcome) => outcome.status !== 'failed'),
+  };
+}
+
+/**
+ * Puts the configs of one snapshot back. A config that did not change since `init` is replaced
+ * byte for byte; in a changed one only the wrapper of the servers from this snapshot is removed.
+ */
 export function restoreBackupSnapshot(
   paths: VisorPaths,
   options: {
@@ -366,199 +626,20 @@ export function restoreBackupSnapshot(
     throw new Error('No ctx-visor backup snapshots found.');
   }
 
-  let selected: BackupManifest | undefined;
+  let selected = snapshots[0]!;
   if (options.backupId !== undefined) {
     const trimmedId = options.backupId.trim();
     if (!trimmedId || !SAFE_BACKUP_ID_REGEX.test(trimmedId)) {
       throw new Error(`Invalid backup snapshot ID "${options.backupId}".`);
     }
-    selected = snapshots.find((s) => s.backupId === trimmedId);
-    if (!selected) {
+    const match = snapshots.find((s) => s.backupId === trimmedId);
+    if (!match) {
       throw new Error(`Backup snapshot "${trimmedId}" was not found.`);
     }
-  } else {
-    selected = snapshots[0];
+    selected = match;
   }
 
-  const backupDir = join(paths.backupsDir, selected!.backupId);
-
-  // Validate every backup artifact and live target before writing any bytes.
-  interface ValidatedRestoreOp {
-    entry: BackupFileEntry;
-    backupBytes: Buffer;
-    action: 'write' | 'already_original';
-  }
-
-  const preflightOutcomes: RestoreEntryOutcome[] = [];
-  const validatedOps: ValidatedRestoreOp[] = [];
-  let preflightOk = true;
-
-  for (const entry of selected!.entries) {
-    const backupFilePath = join(backupDir, entry.backupFileName);
-    if (
-      !isSafeSingleSegment(entry.backupFileName) ||
-      !existsSync(backupFilePath) ||
-      !isCanonicalChildOf(backupDir, backupFilePath)
-    ) {
-      preflightOutcomes.push({
-        originalPath: entry.originalPath,
-        agent: entry.agent,
-        status: 'failed',
-        reason: `Backup artifact "${entry.backupFileName}" is missing or invalid.`,
-      });
-      preflightOk = false;
-      continue;
-    }
-
-    const backupRead = readRegularFileOutcome(backupFilePath, { followSymlinks: false });
-    if (backupRead.status !== 'ok') {
-      preflightOutcomes.push({
-        originalPath: entry.originalPath,
-        agent: entry.agent,
-        status: 'failed',
-        reason: `Unable to read backup artifact "${entry.backupFileName}".`,
-      });
-      preflightOk = false;
-      continue;
-    }
-
-    const actualBackupSha = sha256Buffer(backupRead.bytes);
-    if (actualBackupSha !== entry.sha256Before) {
-      preflightOutcomes.push({
-        originalPath: entry.originalPath,
-        agent: entry.agent,
-        status: 'failed',
-        reason: 'Backup artifact SHA-256 mismatch (snapshot integrity verification failed).',
-      });
-      preflightOk = false;
-      continue;
-    }
-
-    const liveRead = readRegularFileOutcome(entry.originalPath, { followSymlinks: true });
-    if (liveRead.status === 'error') {
-      preflightOutcomes.push({
-        originalPath: entry.originalPath,
-        agent: entry.agent,
-        status: 'failed',
-        reason: `Cannot verify live config file (${liveRead.code}: ${liveRead.message}).`,
-      });
-      preflightOk = false;
-      continue;
-    }
-
-    if (liveRead.status === 'missing') {
-      if (!options.force) {
-        preflightOutcomes.push({
-          originalPath: entry.originalPath,
-          agent: entry.agent,
-          status: 'skipped_drifted',
-          reason:
-            'Target config file no longer exists. Re-run with "--force" to recreate it from backup.',
-        });
-        preflightOk = false;
-        continue;
-      }
-    } else {
-      const liveSha = sha256Buffer(liveRead.bytes);
-      if (liveSha === entry.sha256Before) {
-        validatedOps.push({
-          entry,
-          backupBytes: backupRead.bytes,
-          action: 'already_original',
-        });
-        preflightOutcomes.push({
-          originalPath: entry.originalPath,
-          agent: entry.agent,
-          status: 'already_original',
-        });
-        continue;
-      }
-
-      if (liveSha !== entry.sha256After && !options.force) {
-        preflightOutcomes.push({
-          originalPath: entry.originalPath,
-          agent: entry.agent,
-          status: 'skipped_drifted',
-          reason:
-            'Config was modified after "ctx-visor init". Re-run with "--force" to overwrite manual edits.',
-        });
-        preflightOk = false;
-        continue;
-      }
-    }
-
-    validatedOps.push({
-      entry,
-      backupBytes: backupRead.bytes,
-      action: 'write',
-    });
-    preflightOutcomes.push({
-      originalPath: entry.originalPath,
-      agent: entry.agent,
-      status: 'would_restore',
-    });
-  }
-
-  if (!preflightOk || options.dryRun) {
-    return {
-      backupId: selected!.backupId,
-      dryRun: options.dryRun === true,
-      outcomes: preflightOutcomes,
-      ok: preflightOk,
-    };
-  }
-
-  const finalOutcomes: RestoreEntryOutcome[] = [];
-  let allRestored = true;
-
-  for (const op of validatedOps) {
-    if (op.action === 'already_original') {
-      finalOutcomes.push({
-        originalPath: op.entry.originalPath,
-        agent: op.entry.agent,
-        status: 'already_original',
-      });
-      continue;
-    }
-
-    try {
-      writeFileAtomic(op.entry.originalPath, op.backupBytes, {
-        mode: op.entry.originalMode,
-        followSymlinks: true,
-      });
-      const postRead = readRegularFileOutcome(op.entry.originalPath, { followSymlinks: true });
-      if (postRead.status !== 'ok' || sha256Buffer(postRead.bytes) !== op.entry.sha256Before) {
-        finalOutcomes.push({
-          originalPath: op.entry.originalPath,
-          agent: op.entry.agent,
-          status: 'failed',
-          reason: 'Post-restore SHA-256 verification failed.',
-        });
-        allRestored = false;
-        continue;
-      }
-      finalOutcomes.push({
-        originalPath: op.entry.originalPath,
-        agent: op.entry.agent,
-        status: 'restored',
-      });
-    } catch (err: unknown) {
-      finalOutcomes.push({
-        originalPath: op.entry.originalPath,
-        agent: op.entry.agent,
-        status: 'failed',
-        reason: err instanceof Error ? err.message : String(err),
-      });
-      allRestored = false;
-    }
-  }
-
-  return {
-    backupId: selected!.backupId,
-    dryRun: false,
-    outcomes: finalOutcomes,
-    ok: allRestored,
-  };
+  return restoreSnapshot(paths, selected, { force: options.force, dryRun: options.dryRun });
 }
 
 /**
@@ -574,13 +655,10 @@ export function restoreAllBackupSnapshots(
     throw new Error('No ctx-visor backup snapshots found.');
   }
 
+  const simulated: SimulatedFiles | undefined = options.dryRun ? new Map() : undefined;
   const results: RestoreSnapshotResult[] = [];
-  for (const snap of snapshots) {
-    const res = restoreBackupSnapshot(paths, {
-      backupId: snap.backupId,
-      force: options.force,
-      dryRun: options.dryRun,
-    });
+  for (const snapshot of snapshots) {
+    const res = restoreSnapshot(paths, snapshot, { ...options, simulated });
     results.push(res);
     if (!res.ok) {
       break;

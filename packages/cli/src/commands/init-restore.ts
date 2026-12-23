@@ -4,6 +4,7 @@ import { decodeStrictUtf8, readRegularFileOutcome } from '../config-discovery/at
 import {
   applyPatchesWithAtomicBackup,
   listBackupSnapshots,
+  resolveRealPath,
   restoreAllBackupSnapshots,
   restoreBackupSnapshot,
   type PendingFilePatch,
@@ -156,6 +157,31 @@ function renderRestoreSnapshotResult(
     io.stdout.write(
       `  [${outcome.status}] ${outcome.agent}: ${sanitizeOutput(redactor, outcome.originalPath)}${detail}\n`,
     );
+  }
+}
+
+/** The last finished step for each file counts: an older snapshot may have unwrapped the rest. */
+function renderStillWrappedServers(
+  redactor: SecretRedactor,
+  results: readonly RestoreSnapshotResult[],
+  restoredAll: boolean,
+  io: CommandIo,
+): void {
+  const byPath = new Map<string, string[]>();
+  for (const { originalPath, stillWrappedServers } of results.flatMap((r) => r.outcomes)) {
+    if (stillWrappedServers) {
+      byPath.set(resolveRealPath(originalPath), stillWrappedServers);
+    }
+  }
+  const hint = restoredAll
+    ? 'No backup has them under these names, so edit them by hand.'
+    : 'They are not part of this backup. To unwrap them too, run "ctx-visor restore --all".';
+  for (const [filePath, servers] of byPath) {
+    if (servers.length > 0) {
+      io.stdout.write(
+        `Still wrapped in ${sanitizeOutput(redactor, filePath)}: ${sanitizeOutput(redactor, servers.join(', '))}. ${hint}\n`,
+      );
+    }
   }
 }
 
@@ -476,6 +502,7 @@ export async function runRestoreCommand(options: RestoreCommandOptions): Promise
     for (const res of results) {
       renderRestoreSnapshotResult(redactor, res, options.io);
     }
+    renderStillWrappedServers(redactor, results, results.every((r) => r.ok), options.io);
     return results.every((r) => r.ok) ? 0 : 1;
   }
 
@@ -486,5 +513,6 @@ export async function runRestoreCommand(options: RestoreCommandOptions): Promise
   });
 
   renderRestoreSnapshotResult(redactor, result, options.io);
+  renderStillWrappedServers(redactor, [result], false, options.io);
   return result.ok ? 0 : 1;
 }

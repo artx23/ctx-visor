@@ -4,7 +4,7 @@ import {
   isWrappedByCtxVisor,
   type WrapperInvocationSpec,
 } from './shim-manager.js';
-import type { ConfigPatchPlan, DiscoveredServerEntry } from './types.js';
+import type { ConfigPatchPlan, DiscoveredServerEntry, ServerValueSpans } from './types.js';
 
 interface SpanEdit {
   start: number;
@@ -31,6 +31,7 @@ interface TomlSectionRange {
 
 interface ParsedKeyValue {
   keySegments: string[];
+  lineStart: number;
   lineIndent: string;
   lineEnd: number;
   valueStart: number;
@@ -474,6 +475,7 @@ function scanTomlDocument(src: string): {
     if (!currentSection) {
       topLevelEntries.push({
         keySegments: keyParsed.segments,
+        lineStart,
         lineIndent,
         lineEnd,
         valueStart: valStart,
@@ -521,6 +523,7 @@ function parseSectionEntries(src: string, section: TomlSectionRange): ParsedKeyV
 
     entries.push({
       keySegments: keyParsed.segments,
+      lineStart,
       lineIndent,
       lineEnd,
       valueStart,
@@ -532,6 +535,27 @@ function parseSectionEntries(src: string, section: TomlSectionRange): ParsedKeyV
   }
 
   return entries;
+}
+
+function getServerValueSpans(
+  src: string,
+  commandEntry: ParsedKeyValue,
+  argsEntry: ParsedKeyValue | undefined,
+): ServerValueSpans {
+  const command = { start: commandEntry.valueStart, end: commandEntry.valueEnd };
+  if (!argsEntry) {
+    return { command };
+  }
+  const args = { start: argsEntry.valueStart, end: argsEntry.valueEnd };
+  // Cut the line together with the line break before it: the inverse of how wrapping adds it.
+  const lineBreak = /(?:\r\n|\n|\r)$/.exec(src.slice(0, argsEntry.lineStart));
+  const hasComment = src.slice(argsEntry.valueEnd, argsEntry.lineEnd).trim() !== '';
+  return {
+    command,
+    args,
+    argsProperty:
+      lineBreak && !hasComment ? { start: lineBreak.index, end: argsEntry.lineEnd } : undefined,
+  };
 }
 
 function normalizeWrapperOption(
@@ -667,6 +691,7 @@ function inspectAndPlanCodexToml(
       }
     }
 
+    const spans = getServerValueSpans(content, commandEntry, argsEntry);
     const wrappedCheck = isWrappedByCtxVisor(commandVal, argsVal);
     if (wrappedCheck.wrapped) {
       if (!wrappedCheck.valid) {
@@ -680,6 +705,8 @@ function inspectAndPlanCodexToml(
           command: commandVal,
           args: argsVal,
           wrappedTargetCommand: wrappedCheck.targetCommand,
+          wrappedTargetArgs: wrappedCheck.targetArgs,
+          spans,
         });
         alreadyWrappedServers.push(serverName);
       }
@@ -699,6 +726,7 @@ function inspectAndPlanCodexToml(
       status: 'unwrapped',
       command: commandVal,
       args: argsVal,
+      spans,
     });
 
     if (!wrapper || (onlyServers && !onlyServers.has(serverName))) {

@@ -84,10 +84,9 @@ To put your agent configs back, run this before you uninstall the package or del
 ctx-visor restore --all
 ```
 
-This restores the original files byte for byte. If a config changed after `init`, `restore` skips it. That can happen without you, because some agents keep other data in the same file: Claude Code does this in `~/.claude.json`. You then have two options:
+A config that did not change since `init` is restored byte for byte. In a config that did change, `restore` only removes the wrapper from your servers and keeps everything else. This is common, because some agents keep other data in the same file: Claude Code does this in `~/.claude.json`.
 
-- Edit the config by hand: put back the original command, which is everything after `--` in `args`.
-- Pass `--force`. This replaces the whole file, so everything written to it since `init` is lost.
+If a changed config is no longer valid, `restore` says why and stops. Fix it and run the command again. You can also pass `--force`: it replaces such a config with its backup, so everything written there since `init` is lost. It also creates deleted configs again.
 
 ## Limits
 
@@ -129,7 +128,7 @@ More details are in [SECURITY.md](./SECURITY.md).
 | Command | Description |
 | --- | --- |
 | `ctx-visor init` | Find and wrap local `stdio` MCP servers (`--dry-run`, `--yes`, `--agent <name>`, `--server <name>`). |
-| `ctx-visor restore` | Put the original configs back (`--list`, `--backup <id>`, `--all`, `--dry-run`, `--force`). |
+| `ctx-visor restore` | Unwrap your servers and put the original configs back (`--list`, `--backup <id>`, `--all`, `--dry-run`, `--force`). |
 | `ctx-visor ui` | Open the web page (`--demo`, `--no-open`, `--port <port>`). |
 | `ctx-visor status` | Show the daemon state, wrapped configs and saved tokens (`--json`). |
 | `ctx-visor doctor` | Check Node.js, permissions, policies, the daemon and wrapped configs (`--json`). |

@@ -1,115 +1,154 @@
 # `ctx-visor`
 
-**Local context firewall, secret shield, and `o200k_base` token profiler for MCP servers.**
+See what your AI coding agents spend tokens on, and check what their MCP servers send and do.
+
+`ctx-visor` runs on your machine between a coding agent (Codex CLI, Claude Code, Cursor, Claude Desktop) and its local MCP servers. A web page on `127.0.0.1` shows the results.
 
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](./LICENSE)
 [![Node.js >=22.5.0](https://img.shields.io/badge/node-%3E%3D22.5.0-brightgreen.svg)](https://nodejs.org)
 
-`ctx-visor` sits transparently between AI coding agents (**OpenAI Codex CLI**, **Claude Code**, **Cursor**, **Claude Desktop**) and upstream Model Context Protocol (`stdio`) servers. Everything runs locally on your machine—zero cloud accounts, zero telemetry egress, zero native C++ build dependencies.
+![Usage tab: two warnings, a chart of the last seven days and the share of each subscription](./docs/images/usage.png)
 
-## Why `ctx-visor`?
+*All screenshots show the built-in demo data.*
 
-- **Cut hidden MCP schema bloat (`Token X-Ray`):** Measure exact OpenAI `o200k_base` token cost for every `tools/list` schema and `tools/call` payload, and mute unused tools in one click—pushing live `notifications/tools/list_changed` updates directly to active sessions.
-- **Stop credential leaks before they hit the LLM (`Secret Shield`):** Masks OpenAI, Anthropic, GitHub, AWS, Slack, Stripe, JWT, PEM private keys, `.env`/YAML secrets, and database URIs in stream before responses reach the agent or touch local SQLite telemetry.
-- **Guard destructive tool calls (`Policy Gate` + 35s Approval Queue):** Enforce local `allow | ask | deny` policies in `~/.ctx-visor/policies.json` against destructive SQL, dangerous shell mutations, and out-of-workspace reads.
-- **Patch agent configs safely (`init` / `restore`):** Auto-discover and wrap OpenAI Codex (`TOML`) and Claude/Cursor (`JSON`/`JSONC`) MCP entries while preserving comments, formatting, and `env` blocks—backed by atomic `0600` SHA-256 snapshots for exact byte-for-byte rollback.
-- **Clean up orphaned MCP processes (`Process Tree Reaper`):** Supervises wrapped child process trees on macOS, Linux, and Windows so disconnected agent sessions do not leave zombie MCP servers behind.
+## Try it
 
-## Quickstart
-
-Requires **Node.js `>= 22.5.0`** (uses built-in `node:sqlite`).
-
-### 1. Try Web Studio immediately (zero config)
+You need Node.js 22.5 or newer.
 
 ```bash
 npx ctx-visor ui --demo
 ```
 
-Launches the local Web Studio (light or dark, following your system theme) with simulated GitHub, Postgres, and Supabase MCP traffic in an isolated temporary directory—nothing in your home directory is modified.
+This opens the web page with simulated traffic. It uses a temporary directory and does not touch your agent configs.
 
-### 2. Discover and wrap your local MCP servers
+## What it shows
 
-Preview changes first without writing any files:
+### Context: what your MCP tools cost
+
+Tool definitions take up context before you type anything. This tab counts their tokens per server and per tool. You can turn off tools you do not use, and running sessions get the new tool list without a restart if the agent supports `tools/list_changed`.
+
+![Context tab: a chart of tool definition tokens for four MCP servers, each with an on/off switch](./docs/images/context.png)
+
+### Sessions and Usage: where the tokens went
+
+These tabs read the session logs that Claude Code, Claude Desktop, Codex and Antigravity already keep on your disk. **Reading is off until you turn it on.** See [What it reads and stores](#what-it-reads-and-stores).
+
+- **One session:** new context, output and cached history, which models were called, how often, at which reasoning effort, and how much of it was subagents.
+- **The last seven days:** the share of each subscription by day, and of each model for the week.
+- **Codex plan limits**, as Codex last reported them. There are none for Claude and Antigravity.
+- **Warnings** when a Codex limit is at least 60% used and ahead of time, when one session took 30% or more of the week's cost, or when a subscription costs three times its daily average today.
+
+Cost is an estimate from public API prices. It is not your bill and not your subscription quota. Models without a known price are left out of it. Only sessions on this computer are counted, not chats on the web or in the Claude Desktop chat tab.
+
+![A session: token breakdown by type, and a table of models with calls, reasoning effort and cost share](./docs/images/session.png)
+
+### Protection: what was hidden or stopped
+
+- **Secrets in MCP results are masked** before the agent sees them: common provider keys, JWTs, private keys, database URLs, values of keys such as `PASSWORD` or `API_KEY` in `.env` and YAML text, and your own patterns.
+- **Risky tool calls wait for you.** `DROP TABLE`, `rm -rf`, credential folders such as `~/.ssh`, and path arguments outside the workspace need your approval. Requests appear only on the web page, so keep it open. After 35 seconds without an answer the call is blocked.
+- **Your own rules** can allow, ask or deny by server, tool and arguments.
+
+![Approval dialog for a DROP TABLE statement, with the database URL masked](./docs/images/approval.png)
+
+## Set it up
+
+Install it globally. Your agent configs will depend on the installed files, and files that `npx` downloads can disappear when its cache is cleared.
 
 ```bash
-npx ctx-visor init --dry-run
+npm install -g ctx-visor
 ```
 
-Apply with interactive confirmation and automatic SHA-256 backup:
+Preview the changes. This writes nothing:
 
 ```bash
-npx ctx-visor init
+ctx-visor init --dry-run
 ```
 
-Open Web Studio at `http://127.0.0.1:4820`:
+Wrap your MCP servers. It asks before writing and saves a backup of each config:
 
 ```bash
-npx ctx-visor ui
+ctx-visor init
 ```
 
-### 3. Roll back anytime (byte-for-byte)
+Restart your agent, then open the web page:
 
 ```bash
-npx ctx-visor restore --list
-npx ctx-visor restore          # restores the latest snapshot
-npx ctx-visor restore --all    # unwinds multiple sequential init runs
+ctx-visor ui
 ```
 
-Manual edits made after `ctx-visor init` are protected by SHA-256 drift detection unless `--force` is explicitly passed.
+The command signs you in, so use it instead of a bookmark.
 
-## Architecture
+To put your agent configs back, run this before you uninstall the package or delete `~/.ctx-visor`:
 
-```text
-AI Coding Agent (Codex CLI / Claude Code / Cursor / Claude Desktop)
-        │  newline-delimited JSON-RPC over stdio
-        ▼
-┌──────────────────────────────────────────────────────────┐
-│  ctx-visor wrap (<50ms cold start, zero sqlite/tokenizer)│
-│   • Secret Shield (in-stream redaction)                  │
-│   • Policy Gate (allow / ask / deny, fail-closed)        │
-│   • Dynamic tools/list filter + list_changed push        │
-│   • Process Tree Reaper                                  │
-└──────────┬───────────────────────────────┬───────────────┘
-           │ stdio                         │ loopback WS (fail-open)
-           ▼                               ▼
-  Upstream MCP Server           Local Daemon (127.0.0.1:4820)
-                                 • node:sqlite WAL ring buffer
-                                 • o200k_base token profiler
-                                 • 35s Human-in-the-Loop approvals
-                                 • Light/dark Web Studio UI
+```bash
+ctx-visor restore --all
 ```
 
-If the local daemon is stopped or restarting, `ctx-visor wrap` never drops the agent's MCP connection—it continues enforcing `policies.json` and redacting secrets locally while reconnecting in the background.
+This restores the original files byte for byte. If a config changed after `init`, `restore` skips it. That can happen without you, because some agents keep other data in the same file: Claude Code does this in `~/.claude.json`. You then have two options:
 
-## CLI Commands
+- Edit the config by hand: put back the original command, which is everything after `--` in `args`.
+- Pass `--force`. This replaces the whole file, so everything written to it since `init` is lost.
+
+## Limits
+
+Please read these before you rely on it:
+
+- **It can only filter MCP traffic of wrapped `stdio` servers.** The built-in tools of an agent, such as its own shell or file editing, do not go through it. Remote HTTP/SSE servers are skipped.
+- **It is not a sandbox.** An MCP server still runs with your user permissions. An agent with its own shell can also edit `policies.json` or approve its own calls through the local API.
+- **Secret masking works by patterns.** It can miss a secret in an unknown format. Only results and error output are masked for the agent; the arguments it sends to a server are passed on unchanged.
+- **Masked text can end up in your files.** If an agent reads a file through MCP and writes it back, the real secret is replaced with `[REDACTED:…]`.
+- **Tool calls are allowed by default.** The built-in checks look for known risky patterns and do not understand intent. For example, a project `.env` can be read (its secrets are masked), and a path inside a shell command is not compared with the workspace.
+- **MCP token counts use `o200k_base`.** Models with another tokenizer will differ. Agents that load tool definitions on demand send fewer tokens than the Context tab shows.
+- **Session logs are not a public format.** An update of an agent can change them and break the numbers until `ctx-visor` catches up.
+
+## What it reads and stores
+
+`ctx-visor` itself sends nothing anywhere: there is no account, no analytics and no update check. The web page and its API listen on `127.0.0.1` only.
+
+**MCP traffic of wrapped servers** is saved to `~/.ctx-visor/state.db` after masking. The oldest events are deleted above 10,000 events or about 50 MB.
+
+**Config backups** are saved to `~/.ctx-visor/backups` when you run `init`. They are full, unmasked copies, so they contain any API keys from your configs. They are not deleted automatically.
+
+**Session logs** are read only after you connect them on the Sessions tab or under *Diagnostics*. The choice is remembered until you disconnect.
+
+| Agent | Read from |
+| --- | --- |
+| Claude Code | `~/.claude/projects` |
+| Claude Desktop | session lists and `config.json` (for the active account ID) in the app's data folder |
+| Codex | `~/.codex/sessions`, `~/.codex/session_index.jsonl` |
+| Antigravity | `~/.gemini/antigravity/brain` |
+
+These files contain your full conversations, so `ctx-visor` has to go through them to count tokens. It keeps session and task titles (often the first 120 characters of a prompt), project paths, account IDs, times, model names, reasoning effort, token counts, plan limits, tool names and up to 76 characters from the arguments of each tool call. Secrets are masked in this text too. All of it stays in memory and is never written to disk. The log files are never changed.
+
+To turn reading off, open *Diagnostics* and press *Disconnect*. You can also switch off Claude (Code and Desktop together), Codex or Antigravity there.
+
+More details are in [SECURITY.md](./SECURITY.md).
+
+## Commands
 
 | Command | Description |
 | --- | --- |
-| `ctx-visor init [options]` | Discover and wrap local `stdio` MCP server entries (`--dry-run`, `--yes`, `--agent <name>`, `--server <name>`). |
-| `ctx-visor restore [options]` | Restore original agent configs from SHA-256 backups (`--list`, `--backup <id>`, `--all`, `--dry-run`, `--force`). |
-| `ctx-visor wrap [--server <name>] -- <cmd...>` | Run the fast `stdio` JSON-RPC firewall proxy directly around any MCP server command. |
-| `ctx-visor ui [--demo] [--no-open] [--port <port>]` | Start the local daemon and open Web Studio (`--demo` runs isolated simulated traffic). |
-| `ctx-visor status [--json]` | Print daemon state, shim health, wrapped config counts, and live `o200k_base` token savings. |
-| `ctx-visor doctor [--json]` | Verify Node.js compatibility, `~/.ctx-visor` permissions, `policies.json` integrity, local shim, daemon health, and wrapped configs. |
+| `ctx-visor init` | Find and wrap local `stdio` MCP servers (`--dry-run`, `--yes`, `--agent <name>`, `--server <name>`). |
+| `ctx-visor restore` | Put the original configs back (`--list`, `--backup <id>`, `--all`, `--dry-run`, `--force`). |
+| `ctx-visor ui` | Open the web page (`--demo`, `--no-open`, `--port <port>`). |
+| `ctx-visor status` | Show the daemon state, wrapped configs and saved tokens (`--json`). |
+| `ctx-visor doctor` | Check Node.js, permissions, policies, the daemon and wrapped configs (`--json`). |
+| `ctx-visor wrap [--server <name>] -- <cmd...>` | Run one MCP server through the proxy. `init` sets this up for you. |
 
-### Supported Agent Configs
+### Supported configs
 
-| Agent | Scope | Config Path | Format |
-| --- | --- | --- | --- |
-| **OpenAI Codex** | Global | `~/.codex/config.toml` (or `$CODEX_HOME/config.toml`) | TOML (comment-preserving) |
-| **OpenAI Codex** | Project | `./.codex/config.toml` | TOML (comment-preserving) |
-| **Claude Code** | Global | `~/.claude.json` (or `$CLAUDE_CONFIG_DIR/.claude.json`) | JSON / JSONC |
-| **Claude Code** | Project | `./.mcp.json` | JSON / JSONC |
-| **Cursor** | Global | `~/.cursor/mcp.json` | JSON / JSONC |
-| **Cursor** | Project | `./.cursor/mcp.json` | JSON / JSONC |
-| **Claude Desktop** | Global | OS application config (`claude_desktop_config.json`) | JSON / JSONC |
+| Agent | Global | Project |
+| --- | --- | --- |
+| Codex | `~/.codex/config.toml` | `./.codex/config.toml` |
+| Claude Code | `~/.claude.json` | `./.mcp.json` |
+| Cursor | `~/.cursor/mcp.json` | `./.cursor/mcp.json` |
+| Claude Desktop | `claude_desktop_config.json` in the app's data folder | |
 
-> [!NOTE]
-> Remote HTTP/SSE MCP server entries (`url` without `command`) are detected and skipped automatically without modification.
+Only `command` and `args` of a server change. The rest of the file, with its comments and `env` blocks, stays as it was. In the Codex config, each server needs its own `[mcp_servers.<name>]` table; inline tables are skipped. `CODEX_HOME` and `CLAUDE_CONFIG_DIR` are respected.
 
-### Manual Wrapping Example
+### Wrapping one server by hand
 
-You can also wrap a single server manually in `~/.codex/config.toml`:
+For example in `~/.codex/config.toml`:
 
 ```toml
 [mcp_servers.github]
@@ -117,11 +156,11 @@ command = "npx"
 args = ["-y", "ctx-visor", "wrap", "--server", "github", "--", "npx", "-y", "@modelcontextprotocol/server-github"]
 ```
 
-For faster cold starts (`<50ms` per server), `ctx-visor init` installs a lightweight local shim at `~/.ctx-visor/bin/ctx-visor` on macOS/Linux (and uses direct `node.exe` + `dist/bin.js` invocation on Windows) instead of nested `npx`.
+`init` does not use `npx` for this. On macOS and Linux it points to a small script in `~/.ctx-visor/bin`, on Windows to `node.exe` and the installed files. If you move Node.js or the package later, run `ctx-visor restore --all` and `ctx-visor init` again.
 
-## Policy Configuration (`~/.ctx-visor/policies.json`)
+## Rules
 
-You can toggle tools live in Web Studio or edit `~/.ctx-visor/policies.json` directly:
+Turn tools off on the Context tab, or edit `~/.ctx-visor/policies.json`:
 
 ```json
 {
@@ -158,22 +197,40 @@ You can toggle tools live in Web Studio or edit `~/.ctx-visor/policies.json` dir
 }
 ```
 
-## Security Model
+Access to the `~/.ctx-visor` folder is always blocked, and no rule can allow it. Disabled tools are blocked next. Then the first matching rule decides, and an `allow` rule also skips the built-in checks. If no rule matches, the built-in checks run, and everything else is allowed.
 
-- Loopback-only HTTP/WebSocket daemon (`127.0.0.1:4820`) with `Host` DNS-rebinding checks, `Origin` validation, single-use UI bootstrap codes, and `0600` session tokens.
-- Zero plaintext secret storage: payloads are scrubbed before leaving `wrap` and scrubbed again before SQLite insertion.
-- Full threat model and vulnerability reporting details are documented in [SECURITY.md](./SECURITY.md).
+A blocked tool call returns a normal MCP result with `isError: true`, so the agent can read the reason and continue.
+
+## How it works
+
+```text
+Coding agent
+     │  JSON-RPC over stdio
+     ▼
+ctx-visor wrap ── masks secrets, applies rules, filters the tool list
+     │                    │
+     │ stdio              │ local WebSocket
+     ▼                    ▼
+MCP server          ctx-visor daemon (127.0.0.1:4820)
+                    counts tokens, stores events, serves the web page
+```
+
+There is one `wrap` process per MCP server and one daemon for all of them. `wrap` starts the daemon when needed. If it cannot reach the daemon, it keeps masking secrets and applying rules, and refuses calls that need your approval. If port 4820 is taken, the daemon uses another free port.
+
+On an M2 Pro with Node.js 26, the wrapper added about 37 ms to the first response of an MCP server (62 ms instead of 25 ms, median of 25 runs).
+
+When an agent disconnects, `wrap` stops the MCP server. On macOS and Linux it also stops the processes the server started. On Windows, some of them can stay if the server exits by itself first.
 
 ## Development
 
 ```bash
 pnpm install
-pnpm typecheck
 pnpm build
+pnpm typecheck
 pnpm test
 ```
 
-See [CONTRIBUTING.md](./CONTRIBUTING.md), [ROADMAP.md](./ROADMAP.md), [SPEC.md](./SPEC.md), and [AGENTS.md](./AGENTS.md) for architecture details and contributor guidelines.
+The tests run on macOS, Linux and Windows. See [CONTRIBUTING.md](./CONTRIBUTING.md) and [ROADMAP.md](./ROADMAP.md). The original design document, [SPEC.md](./SPEC.md), is in Ukrainian.
 
 ## License
 

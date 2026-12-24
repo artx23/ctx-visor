@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { compileSafeUserRegex } from '../src/engines/regex-safety.js';
 import { SecretRedactor } from '../src/engines/secret-redactor.js';
-import { SYNTHETIC_SECRETS } from './fixtures/synthetic-secrets.js';
+import { fakeToken, SYNTHETIC_SECRETS } from './fixtures/synthetic-secrets.js';
 
 // Vitest reports a worker as hung when long synchronous tests keep it from answering for a minute.
 const yieldToVitest = (): Promise<void> => new Promise((resolve) => setImmediate(resolve));
@@ -766,6 +766,129 @@ describe('SecretRedactor', () => {
     );
   });
 
+  it('keeps progress and paging tokens that the agent has to send back', () => {
+    const fields = {
+      progressToken: 7,
+      nextPageToken: 'CAUQAA',
+      next_page_token: 'CAUQAA',
+      pageToken: `EAAa${'BlBUOkNBVQ'.repeat(12)}`,
+      newStartPageToken: '1024',
+      nextSyncToken: 'CPDAlvWDx70CEPDA',
+      NextToken: 'eyJFeGNsdXNpdmUi',
+      nextForwardToken: 'f/3125',
+      NextContinuationToken: '1ueGcxLPRx1Tr',
+      $skipToken: 'ew0KICAi',
+      nextSequenceToken: '4961',
+      LockToken: '3a1e-88',
+      workDoneToken: 'wd-1',
+    };
+    expect(redactor.redactValue(fields).value).toEqual(fields);
+    for (const text of [
+      `page: ${JSON.stringify(fields)}`,
+      `page: ${JSON.stringify(JSON.stringify(fields))}`,
+      'nextPageToken: CAUQAA12345',
+      'app list --page-token CAUQAA12345',
+      'client = Client(token=next_token)',
+      'items = client.list(token=@next_token, size=2)',
+      'args = ["--token", "page_token"]',
+      `data:image/bmp;base64,AQID/EAAG${'A'.repeat(200)}=`,
+    ]) {
+      expect(redactor.redactString(text).value).toBe(text);
+    }
+
+    const secrets = {
+      PAGE_TOKEN: 'EAABexample1',
+      fb_page_token: 'EAABexample2',
+      page_access_token: 'EAABexample3',
+      next_auth_token: 'example4',
+      csrfToken: 'example5',
+      token: 123456,
+      'facebook.page_token': 'EAABexample6',
+    };
+    expect(Object.values(redactor.redactValue(secrets).value)).toEqual(
+      Array(7).fill('[REDACTED:ENV_SECRET]'),
+    );
+    const pageCredential = fakeToken('EAAG', 'm0PX4ZCpsBAK'.repeat(12));
+    for (const [secret, mask] of [
+      [SYNTHETIC_SECRETS.githubPat, '[REDACTED:GITHUB_TOKEN]'],
+      [pageCredential, '[REDACTED:FACEBOOK_TOKEN]'],
+    ] as const) {
+      expect(redactor.redactValue({ pageToken: secret }).value).toEqual({ pageToken: mask });
+      expect(redactor.redactString(`page_token: ${secret}`).value).toBe(`page_token: ${mask}`);
+      expect(redactor.redactCommandArgs(['--page-token', secret])).toEqual(['--page-token', mask]);
+    }
+  });
+
+  it('keeps token limits and counters only when their value is a number', () => {
+    const counters = {
+      MAX_MCP_OUTPUT_TOKENS: '50000',
+      CLAUDE_CODE_MAX_OUTPUT_TOKENS: 64000,
+      tokens_used: 512,
+      tokens_per_minute: '200k',
+      remainingTokens: '149,984',
+      input_cost_per_token: 1.5e-7,
+      input_cost_per_token_above_200k_tokens: 3e-7,
+      tokenLimit: 4096,
+      token_budget: '10000 per day',
+      token_usage: 'low',
+      time_to_first_token_ms: 350,
+      'x-ratelimit-reset-tokens': '6m0s',
+      read_tokens: 5,
+      tokens: [101, 2023, 102],
+    };
+    expect(redactor.redactValue(counters).value).toEqual(counters);
+    for (const text of [
+      `limits: ${JSON.stringify(counters)}`,
+      'MAX_MCP_OUTPUT_TOKENS=50000 claude',
+      'Tokens: 1,234 in / 567 out',
+      'tokens_used: 512, cached: 64',
+      'tokens: 512 model "gpt-4o-mini"',
+      'llm.tokens_used: 512 model claude-sonnet-4-5',
+      'log "ok\\ntokens: 512 computed by sha256.digest(x)"',
+      'export MAX_MCP_OUTPUT_TOKENS="50000" # limit',
+      'run MAX_MCP_OUTPUT_TOKENS=50000 claude',
+      'docker run -e MAX_MCP_OUTPUT_TOKENS=50000 app',
+      'mcp_output_tokens: 50000',
+      'app --mcp-output-tokens 50000',
+      'args = ["--mcp-output-tokens", "50000"]',
+      'env = { MAX_MCP_OUTPUT_TOKENS = "50000" }',
+    ]) {
+      expect(redactor.redactString(text).value).toBe(text);
+    }
+    const args = ['--mcp-output-tokens', '50000', '-e', 'MAX_MCP_OUTPUT_TOKENS=50000', '--tpm-tokens=9', '-Dllm_tokens=9', '-DnextPageToken=CAUQAA'];
+    expect(redactor.redactCommandArgs(args)).toEqual(args);
+
+    const secrets = {
+      BOT_TOKENS: '123456789:AAFexample',
+      MAX_BOT_TOKENS: 'f9LHexample',
+      tokens: '12345678901234567890',
+      access_tokens: 123456,
+      backup_tokens: '12345678',
+      mfa_tokens: ['123456'],
+      recovery_code_tokens: 123456,
+      seat_tokens: '048291',
+      tokens_password: 123456,
+    };
+    expect(Object.values(redactor.redactValue(secrets).value).flat()).toEqual(
+      Array(9).fill('[REDACTED:ENV_SECRET]'),
+    );
+    for (const start of ['run', 'MAX_MCP_OUTPUT_TOKENS=50000']) {
+      expect(redactor.redactString(`${start} BOT_TOKENS=f9LHexample OTP_TOKENS=123456 app`).value).toBe(
+        `${start} BOT_TOKENS=[REDACTED:ENV_SECRET] OTP_TOKENS=[REDACTED:ENV_SECRET] app`,
+      );
+    }
+    for (const prefix of ['BOT_TOKENS=', 'export BOT_TOKENS=', 'bot_tokens: ', 'app.bot_tokens=', 'log "ok\\nbot_tokens: ']) {
+      expect(redactor.redactString(`${prefix}1001 123456789:AAFexample`).value).toBe(
+        `${prefix}[REDACTED:ENV_SECRET]`,
+      );
+    }
+    const secretArgs = ['--mfa-tokens', '123456', '-Dbackup_tokens=12345678', '-Dsecret_tokens=123456'];
+    const maskedArgs = ['--mfa-tokens', '[REDACTED:ENV_SECRET]', '-Dbackup_tokens=[REDACTED:ENV_SECRET]', '-Dsecret_tokens=[REDACTED:ENV_SECRET]'];
+    expect(redactor.redactCommandArgs(secretArgs)).toEqual(maskedArgs);
+    expect(redactor.redactValue({ args: secretArgs }).value).toEqual({ args: maskedArgs });
+    expect(redactor.redactString(`java ${secretArgs.join(' ')}`).value).toBe(`java ${maskedArgs.join(' ')}`);
+  });
+
   it('classifies dotted field names without losing secrets or masking token counters', () => {
     const counters = { 'llm.input.tokens': 5, 'model.max.tokens': 6, 'openai.max_tokens': 7, 'usage.tokens': 8 };
     expect(redactor.redactValue(counters).value).toEqual(counters);
@@ -890,6 +1013,14 @@ describe('SecretRedactor', () => {
       await yieldToVitest();
     }
   }, 60_000);
+
+  it('checks long values that look like variable names in linear time', () => {
+    const name = `${'A'.repeat(300_000)}_token`;
+    const start = performance.now();
+    redactor.redactString(`args = ["--token", "${name}"]`);
+    redactor.redactString(`list(token=:${name})`);
+    expect(performance.now() - start).toBeLessThan(1_000);
+  });
 
   it('processes pathological whitespace, repeated PEM headers, and repeated Cookie strings in linear time', () => {
     const t0 = performance.now();

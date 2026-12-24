@@ -190,6 +190,14 @@ export function startMockMcpServer(options = {}) {
 
       if (toolName === 'execute_sql') {
         const sql = typeof args.sql === 'string' ? args.sql : '';
+        const progressToken = params._meta?.progressToken;
+        if (progressToken !== undefined) {
+          sendJson({
+            jsonrpc: '2.0',
+            method: 'notifications/progress',
+            params: { progressToken, progress: 1, total: 2, message: 'upstream' },
+          });
+        }
         if (id !== undefined) {
           sendJson({
             jsonrpc: '2.0',

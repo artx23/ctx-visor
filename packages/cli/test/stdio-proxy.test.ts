@@ -511,16 +511,14 @@ describe('StdioProxySession', () => {
     });
 
     await harness.waitFor((m) => m.id === 10);
-    const progressValues = harness.messages
-      .filter(
-        (m) =>
-          m.method === 'notifications/progress' &&
-          (m.params as { progressToken?: string })?.progressToken === 'tok-10',
-      )
-      .map((m) => (m.params as { progress: number }).progress);
-    expect(progressValues.length).toBeGreaterThanOrEqual(2);
-    for (let i = 1; i < progressValues.length; i += 1) {
-      expect(progressValues[i]!).toBeGreaterThan(progressValues[i - 1]!);
+    const progress = harness.messages
+      .filter((m) => m.method === 'notifications/progress')
+      .map((m) => m.params as { progressToken: string; progress: number; message?: string });
+    expect(progress.length).toBeGreaterThanOrEqual(3);
+    expect(progress.every((p) => p.progressToken === 'tok-10')).toBe(true);
+    expect(progress.at(-1)!.message).toBe('upstream');
+    for (let i = 1; i < progress.length; i += 1) {
+      expect(progress[i]!.progress).toBeGreaterThan(progress[i - 1]!.progress);
     }
 
     gateBehavior = 'hold';

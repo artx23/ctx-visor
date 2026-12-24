@@ -29,6 +29,7 @@ export interface SecretRedactorOptions {
 
 const MAX_OBJECT_DEPTH = 128;
 const MAX_JSON_STRING_UNWRAP_DEPTH = 4;
+const MAX_KEY_LENGTH = 128;
 
 const PEM_BEGIN_MARKER = '-----BEGIN ';
 const PEM_HEADER_REGEX = /^-----BEGIN (PGP PRIVATE KEY BLOCK|(?:[A-Z0-9]+ )*PRIVATE KEY)-----/;
@@ -107,6 +108,13 @@ const BUILTIN_DIRECT_RULES: readonly PatternRule[] = [
     ruleId: 'google_api_key',
     placeholder: '[REDACTED:GOOGLE_API_KEY]',
     regex: /(?:^|(?<=\\[nrt])|(?<=[^A-Za-z0-9_]))AIza[0-9A-Za-z_-]{35}\b/g,
+  },
+  {
+    // Often stored as `page_token`, which is also the name of a paging cursor. YouTube cursors start with
+    // `EAAa`. After `+` or `/` it is the middle of base64 data.
+    ruleId: 'facebook_token',
+    placeholder: '[REDACTED:FACEBOOK_TOKEN]',
+    regex: /(?:^|(?<=\\[nrt])|(?<=[^A-Za-z0-9_+/]))EAA(?!a)[A-Za-z0-9]{100,1024}\b/g,
   },
   {
     ruleId: 'slack_token',
@@ -246,15 +254,31 @@ const SENSITIVE_KEY_CORE_REGEX =
   /(?:^|_)(?:secrets?|passwords?|passwd|pwd|passphrases?|tokens?|pass|private_?keys?|api_?keys?|api_?tokens?|access_?keys?|auth_?tokens?|access_?tokens?|refresh_?tokens?|session_?tokens?|client_?secrets?|signing_?keys?|encryption_?keys?|master_?keys?|webhook_?secrets?|session_?secrets?|bearer_?tokens?|secret_?id)(?:$|_)/i;
 
 const NON_SECRET_KEY_SUFFIX_REGEX =
-  /(?:_|^)(?:file|path|dir|directory|name|header|env|enabled|disabled|timeout|ttl|length|min|max|count|url|uri|host|port|user|username|type|mode|format|algorithm|alg)$/i;
+  /(?:_|^)(?:file|path|dir|directory|name|header|env|enabled|disabled|timeout|ttl|length|min|max|count|url|uri|host|port|user|username|type|mode|format|algorithm|alg|limit|budget|usage|quota|size|cost|price|per_token|(?:cost|price|time)_(?:per|to_first)_[a-z0-9_]+|ratelimit_(?:reset_tokens|(?:input_|output_)?tokens_reset))$/i;
 
 const NON_SECRET_ID_KEY_REGEX =
   /(?:^|_)(?:user|account|org|project|session|request|trace|span|client|key|token)_id$/i;
 
 // Strictly anchored plural LLM token-count metrics only, such as `cache_read_input_tokens`; singular
-// `*_token` fields and lists such as `access_tokens` or `read_tokens` remain sensitive.
+// `*_token` fields and lists such as `access_tokens` or `read_tokens` remain sensitive (a number in
+// `read_tokens` is a count, see `isTokenCount`).
 const NON_SECRET_PLURAL_TOKEN_METRIC_REGEX =
   /^(?:(?:max_new|min_new|max|min|num|total|count|input|output|prompt|completion|cached|cache_(?:read|write|creation)|ephemeral_\d+[mh]|reasoning|thinking|(?:accepted|rejected)_prediction|audio|image|text|tool_use|estimated|exact|schema|payload|payload_tokens|call|context|budget|active|saved)_)+tokens$/i;
+
+// Protocol fields that link messages, pages or updates, such as MCP `progressToken`, Google
+// `nextPageToken`, AWS `NextToken` and `LockToken`. The agent has to send them back unchanged.
+const CURSOR_TOKEN_KEY_REGEX =
+  /^(?:progress|work_done|partial_result|next(?:_forward|_backward)?|starting|lock|(?:next_|upload_)?sequence|\$?(?:skip|delta)|(?:(?:next|prev|previous|start|new_start)_)?(?:page|pagination|continuation|sync))_token$/;
+
+const TOKENS_WORD_REGEX = /(?:^|_)tokens(?=_|$)/;
+// Names of credentials that can consist of digits only.
+const CREDENTIAL_TOKENS_REGEX =
+  /(?:^|_)(?:(?:api|o?auth|access|refresh|session|bearer|client|login|reset|security)_tokens|recovery|backup|scratch|emergency|verification|confirmation|mfa|2fa|two_factor|[th]?otp|one_time|sms|pin|passcode)(?:_|$)/;
+const TOKEN_COUNT_VALUE_REGEX =
+  /^-?(?!0\d)(?:\d{1,12}|\d{1,3}(?:[,_]\d{3}){1,4})(?:\.\d{1,20})?(?:e[+-]?\d{1,3})?[kmb%]?$/i;
+// A word of 8 or more characters that mixes letters and digits, unless it is an assignment.
+const OPAQUE_WORD_REGEX =
+  /(?:^|\s)(?![\w.-]{1,128}=[^=])(?=\S{8})(?=[^\s\d]*\d)(?=[^\sA-Za-z]*[A-Za-z])/;
 
 const JSON_KEY_REGEX = /"([A-Za-z_][A-Za-z0-9_.-]{1,127})"\s*:\s*"/g;
 const JSON_ESCAPED_KEY_REGEX = /\\"([A-Za-z_][A-Za-z0-9_.-]{1,127})\\"\s*:\s*\\"/g;
@@ -300,6 +324,45 @@ export function toSnakeCaseIdentifier(key: string): string {
     .toLowerCase();
 }
 
+/**
+ * Not for upper-case names: an environment variable such as `PAGE_TOKEN` or `SYNC_TOKEN` is a credential.
+ * Not for paths either: `facebook.page_token` is one too.
+ */
+function isCursorTokenKey(key: string): boolean {
+  return (
+    key.length <= MAX_KEY_LENGTH &&
+    /[Tt]oken$/.test(key) &&
+    CURSOR_TOKEN_KEY_REGEX.test(toSnakeCaseIdentifier(key))
+  );
+}
+
+/**
+ * Whether the pair counts LLM tokens, as `LLM_MAX_TOKENS=64000` and `tokens_used: 512` do. The value has
+ * to be a number, since `BOT_TOKENS=...` lists credentials.
+ */
+function isTokenCount(key: string, value: string): boolean {
+  if (!TOKEN_COUNT_VALUE_REGEX.test(value)) {
+    return false;
+  }
+  const snake = toSnakeCaseIdentifier(key).replace(/\./g, '_');
+  return (
+    TOKENS_WORD_REGEX.test(snake) &&
+    !CREDENTIAL_TOKENS_REGEX.test(snake) &&
+    !SENSITIVE_KEY_CORE_REGEX.test(snake.replace(TOKENS_WORD_REGEX, ''))
+  );
+}
+
+/**
+ * `LLM_MAX_TOKENS=64000 npm start`, `Tokens: 1,234 in / 567 out`, `tokens_used: 512, cached: 64`. Later
+ * rules check assignments in the rest of the line, but not a word that looks like a secret.
+ */
+function startsWithTokenCount(key: string, value: string): boolean {
+  const first = /^\S*/.exec(value)![0];
+  return (
+    isTokenCount(key, first.replace(/[,;.]$/, '')) && !OPAQUE_WORD_REGEX.test(value.slice(first.length))
+  );
+}
+
 /** Whether the last segment of `spring.datasource.password` or `auth.api.key` names a secret. */
 function isSensitiveKeyPath(path: string): boolean {
   const lastDot = path.lastIndexOf('.');
@@ -312,12 +375,12 @@ function isSensitiveKeyPath(path: string): boolean {
     // `usage.tokens` and `llm.input.tokens` are counters.
     return /^(?:api|auth|access|refresh|session|bearer|secret|client)$/i.test(parent);
   }
-  return isSensitiveFieldName(/^keys?$/i.test(last) ? `${parent}_${last}` : last);
+  return isTokenVariableName(/^keys?$/i.test(last) ? `${parent}_${last}` : last);
 }
 
 export function isSensitiveFieldName(key: string): boolean {
   const raw = key.trim();
-  if (!raw || raw.length > 128) {
+  if (!raw || raw.length > MAX_KEY_LENGTH || isCursorTokenKey(raw)) {
     return false;
   }
   if (raw.includes('.')) {
@@ -347,13 +410,18 @@ export function isSensitiveFieldName(key: string): boolean {
   return SENSITIVE_KEY_CORE_REGEX.test(snake);
 }
 
+/** Also true for cursors, as in `list(token=next_token)`, where the value is a variable name. */
+function isTokenVariableName(name: string): boolean {
+  return isSensitiveFieldName(name) || isCursorTokenKey(name);
+}
+
 function isFullyRedactedPlaceholder(value: string): boolean {
   return FULLY_REDACTED_VALUE_REGEX.test(value.trim());
 }
 
 function isLikelyNonSecretValue(
   rawValue: string,
-  options: { explicitSensitiveField?: boolean } = {},
+  options: { key: string; explicitSensitiveField?: boolean },
 ): boolean {
   const trimmed = rawValue.trim();
   const minLength = options.explicitSensitiveField ? 1 : 6;
@@ -367,7 +435,7 @@ function isLikelyNonSecretValue(
   if (SAFE_PLACEHOLDER_VALUES.has(lower)) {
     return true;
   }
-  if (!options.explicitSensitiveField && /^\d+$/.test(trimmed)) {
+  if ((!options.explicitSensitiveField && /^\d+$/.test(trimmed)) || isTokenCount(options.key, trimmed)) {
     return true;
   }
   if (
@@ -685,7 +753,7 @@ function redactSingleEnvOrYamlLine(line: string, acc: HitAccumulator): string {
       if (!parsedQuote) {
         return line;
       }
-      if (isLikelyNonSecretValue(parsedQuote.innerValue, { explicitSensitiveField: true })) {
+      if (isLikelyNonSecretValue(parsedQuote.innerValue, { key: keyName, explicitSensitiveField: true })) {
         return line;
       }
       acc.record('env_secret', '[REDACTED:ENV_SECRET]', 1);
@@ -711,7 +779,10 @@ function redactSingleEnvOrYamlLine(line: string, acc: HitAccumulator): string {
     ) {
       return line;
     }
-    if (isLikelyNonSecretValue(rawUnquoted, { explicitSensitiveField: isEnvStyleUpperKey })) {
+    if (
+      startsWithTokenCount(keyName, rawUnquoted) ||
+      isLikelyNonSecretValue(rawUnquoted, { key: keyName, explicitSensitiveField: isEnvStyleUpperKey })
+    ) {
       return line;
     }
 
@@ -738,7 +809,7 @@ function redactSingleEnvOrYamlLine(line: string, acc: HitAccumulator): string {
       if (!parsedQuote) {
         return line;
       }
-      if (isLikelyNonSecretValue(parsedQuote.innerValue, { explicitSensitiveField: true })) {
+      if (isLikelyNonSecretValue(parsedQuote.innerValue, { key: keyName, explicitSensitiveField: true })) {
         return line;
       }
       acc.record('env_secret', '[REDACTED:ENV_SECRET]', 1);
@@ -754,7 +825,8 @@ function redactSingleEnvOrYamlLine(line: string, acc: HitAccumulator): string {
       rawUnquoted.includes('"') ||
       rawUnquoted.includes("'") ||
       CODE_EXPRESSION_RHS_REGEX.test(rawUnquoted) ||
-      isLikelyNonSecretValue(rawUnquoted, { explicitSensitiveField: true })
+      startsWithTokenCount(keyName, rawUnquoted) ||
+      isLikelyNonSecretValue(rawUnquoted, { key: keyName, explicitSensitiveField: true })
     ) {
       return line;
     }
@@ -881,9 +953,10 @@ function splitSecretFlagArgument(arg: unknown): { prefix: string; key: string; v
     : undefined;
 }
 
-/** `-Dpassword=x` defines `password` for Java, CMake and similar tools. */
+/** `-Dpassword=x` defines `password` for Java, CMake and similar tools. `-DBPASS=x` keeps its `D`. */
 function stripDefinePrefix(key: string): string {
-  return key[0] === 'D' && !isSensitiveKeyPath(key) ? key.slice(1) : key;
+  const defined = key.slice(1);
+  return key[0] === 'D' && (!isSensitiveKeyPath(key) || isTokenVariableName(defined)) ? defined : key;
 }
 
 /** Returns the part of the input to mask, or `undefined` to leave the value alone. */
@@ -967,7 +1040,7 @@ function isInlineNonSecretValue(
 ): boolean {
   const { text, openQuote, trailing } = value;
   if (
-    isLikelyNonSecretValue(text, { explicitSensitiveField: openQuote !== '' || style !== 'loose' }) ||
+    isLikelyNonSecretValue(text, { key, explicitSensitiveField: openQuote !== '' || style !== 'loose' }) ||
     isVariableOrTemplate(text, openQuote)
   ) {
     return true;
@@ -1000,10 +1073,10 @@ function isInlineNonSecretValue(
         INLINE_CODE_VALUE_REGEX.test(text) ||
         // `x=>y` and `user->token`.
         (/[=-]$/.test(text) && trailing.startsWith('>')) ||
-        (/^[:@]/.test(text) && isSensitiveFieldName(text.slice(1))) ||
+        (/^[:@]/.test(text) && isTokenVariableName(text.slice(1))) ||
         (trailing !== '' &&
           isShortMatch(CODE_REFERENCE_REGEX, text) &&
-          (text.includes('.') || isSensitiveFieldName(text)))
+          (text.includes('.') || isTokenVariableName(text)))
       );
   }
 }
@@ -1090,8 +1163,13 @@ function redactLineAssignmentsLinear(input: string, acc: HitAccumulator): string
 
     const selectValue: ValueSelector = (value, openQuotes) => {
       const { text, openQuote, trailing } = value;
-      if (
-        isLikelyNonSecretValue(text, { explicitSensitiveField: true }) ||
+      if (!openQuote && isTokenCount(key, text)) {
+        const whole = extendValueToLineEnd(input, value, openQuotes);
+        if (startsWithTokenCount(key, input.slice(valueStart, whole.end))) {
+          return undefined;
+        }
+      } else if (
+        isLikelyNonSecretValue(text, { key, explicitSensitiveField: true }) ||
         isVariableOrTemplate(text, openQuote)
       ) {
         return undefined;
@@ -1161,9 +1239,9 @@ function redactQuotedFlagValuesLinear(input: string, acc: HitAccumulator): strin
     const selectValue: ValueSelector = (value) =>
       value.text.startsWith('-') ||
       (followsShortFlag && value.text.includes(' ')) ||
-      isLikelyNonSecretValue(value.text, { explicitSensitiveField: true }) ||
+      isLikelyNonSecretValue(value.text, { key: match[2]!, explicitSensitiveField: true }) ||
       isVariableOrTemplate(value.text, value.openQuote) ||
-      (/^[A-Za-z_-]+$/.test(value.text) && isSensitiveFieldName(value.text))
+      (/^[A-Za-z_-]+$/.test(value.text) && isTokenVariableName(value.text))
         ? undefined
         : value;
     return { syntax: 'line', selectValue };
@@ -1213,12 +1291,16 @@ function redactJsonStringValuesLinear(
   let match: RegExpExecArray | null;
   keyRegex.lastIndex = 0;
   while ((match = keyRegex.exec(input)) !== null) {
-    if (!isSensitiveFieldName(match[1]!)) {
+    const key = match[1]!;
+    if (!isSensitiveFieldName(key)) {
       continue;
     }
     const start = keyRegex.lastIndex;
     const end = findEnd(input, start);
-    if (end < 0 || isLikelyNonSecretValue(input.slice(start, end), { explicitSensitiveField: true })) {
+    if (
+      end < 0 ||
+      isLikelyNonSecretValue(input.slice(start, end), { key, explicitSensitiveField: true })
+    ) {
       continue;
     }
     acc.record('env_secret', '[REDACTED:ENV_SECRET]', 1);
@@ -1273,7 +1355,7 @@ export class SecretRedactor {
         result.push(
           rawArg,
           envKv?.[1] && envKv[2] !== undefined && isSensitiveFieldName(envKv[1])
-            ? `${envKv[1]}=${this.maskArgumentValue(envKv[2])}`
+            ? `${envKv[1]}=${this.maskArgumentValue(envKv[1], envKv[2])}`
             : this.redactString(nextArg).value,
         );
         i += 1;
@@ -1283,8 +1365,9 @@ export class SecretRedactor {
       const inlineOpt = CLI_INLINE_OPT_REGEX.exec(rawArg);
       if (inlineOpt?.[1] && inlineOpt[2] && inlineOpt[3] !== undefined) {
         const [, flag, name, value] = inlineOpt as unknown as [string, string, string, string];
-        if (isSensitiveFieldName(flag.startsWith('--') ? name : stripDefinePrefix(name))) {
-          result.push(`${flag}=${this.maskArgumentValue(value)}`);
+        const key = flag.startsWith('--') ? name : stripDefinePrefix(name);
+        if (isSensitiveFieldName(key)) {
+          result.push(`${flag}=${this.maskArgumentValue(key, value)}`);
           continue;
         }
       }
@@ -1297,7 +1380,7 @@ export class SecretRedactor {
         typeof nextArg === 'string' &&
         !nextArg.startsWith('-')
       ) {
-        result.push(rawArg, this.maskArgumentValue(nextArg));
+        result.push(rawArg, this.maskArgumentValue(splitOpt[1], nextArg));
         i += 1;
         continue;
       }
@@ -1309,9 +1392,9 @@ export class SecretRedactor {
   }
 
   /** Masks a whole secret argument, unless another rule already masked all of it. */
-  private maskArgumentValue(value: string): string {
+  private maskArgumentValue(key: string, value: string): string {
     const redacted = this.redactString(value).value;
-    return isLikelyNonSecretValue(redacted, { explicitSensitiveField: true })
+    return isLikelyNonSecretValue(redacted, { key, explicitSensitiveField: true })
       ? redacted
       : '[REDACTED:ENV_SECRET]';
   }
@@ -1389,7 +1472,7 @@ export class SecretRedactor {
           }
         }
 
-        if (!isLikelyNonSecretValue(afterPatterns, { explicitSensitiveField: true })) {
+        if (!isLikelyNonSecretValue(afterPatterns, { key: parentKey, explicitSensitiveField: true })) {
           acc.record('env_secret', '[REDACTED:ENV_SECRET]', 1);
           return '[REDACTED:ENV_SECRET]';
         }
@@ -1402,7 +1485,8 @@ export class SecretRedactor {
       (typeof current === 'number' || typeof current === 'bigint') &&
       Number.isFinite(Number(current)) &&
       parentKey &&
-      isSensitiveFieldName(parentKey)
+      isSensitiveFieldName(parentKey) &&
+      !isTokenCount(parentKey, String(current))
     ) {
       acc.record('env_secret', '[REDACTED:ENV_SECRET]', 1);
       return '[REDACTED:ENV_SECRET]';
@@ -1515,7 +1599,7 @@ export class SecretRedactor {
       URL_QUERY_SECRET_REGEX.lastIndex = 0;
       current = current.replace(URL_QUERY_SECRET_REGEX, (full, prefix: string, val: string) => {
         if (
-          isLikelyNonSecretValue(val, { explicitSensitiveField: true }) ||
+          isLikelyNonSecretValue(val, { key: '', explicitSensitiveField: true }) ||
           isVariableOrTemplate(val)
         ) {
           return full;
@@ -1547,8 +1631,8 @@ export class SecretRedactor {
     JSON_UNESCAPED_NUMERIC_KV_REGEX.lastIndex = 0;
     current = current.replace(
       JSON_UNESCAPED_NUMERIC_KV_REGEX,
-      (full, prefix: string, keyName: string) => {
-        if (!isSensitiveFieldName(keyName)) {
+      (full, prefix: string, keyName: string, value: string) => {
+        if (!isSensitiveFieldName(keyName) || isTokenCount(keyName, value)) {
           return full;
         }
         acc.record('env_secret', '[REDACTED:ENV_SECRET]', 1);
